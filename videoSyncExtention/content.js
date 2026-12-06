@@ -5,6 +5,125 @@ let lastRightClickedVideo = null;
 let roomSettings = null;
 let isOwner = false;
 
+// --- Playback clock ---
+// Room state timestamps are on the server clock; the service worker measures our offset to it.
+const DRIFT_CHECK_MS = 1000;
+const SEEK_THRESHOLD_S = 1.0; // drift above this: jump
+const NUDGE_THRESHOLD_S = 0.1; // drift above this: speed up / slow down slightly
+const SETTLED_THRESHOLD_S = 0.04; // back to normal speed below this
+// Speed change proportional to drift (closes it in ~4 s), at most ±10%; the browser keeps
+// the pitch, so this is barely noticeable.
+const NUDGE_TIME_CONSTANT_S = 4;
+const MAX_NUDGE = 0.1;
+const SEEK_COOLDOWN_MS = 5000; // let a slow connection buffer before jumping again
+const APPLY_SEEK_THRESHOLD_S = 0.4; // while playing; smaller drift is nudged away
+const PAUSED_SEEK_THRESHOLD_S = 0.05; // a jump while paused is invisible, so be exact
+const ECHO_TOLERANCE_S = 1.0;
+
+let clockOffset = 0;
+/** Last known room state { playerStatus, second, timestamp } on the server clock. */
+let roomState = null;
+let driftTimer = null;
+let nudging = false;
+let lastCorrectionSeekAt = 0;
+
+chrome.storage.local.get('clock', (res) => {
+  if (res.clock && typeof res.clock.offset === 'number') {
+    clockOffset = res.clock.offset;
+  }
+});
+
+function serverNow() {
+  return Date.now() + clockOffset;
+}
+
+function isPlayingStatus(state) {
+  return state.playerStatus === 'PLAYING';
+}
+
+/** Where the room is right now, in seconds of video. */
+function expectedPosition(state) {
+  if (!isPlayingStatus(state)) return state.second;
+  return state.second + Math.max(0, serverNow() - state.timestamp) / 1000;
+}
+
+/** True if a local player event just reflects the room's state, so it is not news. */
+function matchesRoom(status) {
+  if (!roomState) return false;
+  return (
+    isPlayingStatus(status) === isPlayingStatus(roomState) &&
+    Math.abs(status.second - expectedPosition(roomState)) < ECHO_TOLERANCE_S
+  );
+}
+
+function seekAsRemote(video, second) {
+  isRemoteUpdate = true;
+  video.currentTime = second;
+  setTimeout(() => {
+    isRemoteUpdate = false;
+  }, 500);
+}
+
+function setNudge(video, rate) {
+  if (video.playbackRate !== rate) video.playbackRate = rate;
+  nudging = rate !== 1;
+}
+
+function stopNudge(video) {
+  if (nudging && video) video.playbackRate = 1;
+  nudging = false;
+}
+
+/**
+ * Keeps a playing video on the room's timeline: small drift (buffering hiccups, the delay
+ * of the last message) is absorbed by playing slightly faster or slower; large drift is a jump.
+ */
+function correctDrift() {
+  const video = activeVideo;
+  if (!video || !roomState || isInitializing || isRemoteUpdate) return;
+  if (
+    !isPlayingStatus(roomState) ||
+    video.paused ||
+    video.seeking ||
+    video.readyState < 3 // HAVE_FUTURE_DATA: still buffering
+  ) {
+    stopNudge(video);
+    return;
+  }
+  const expected = expectedPosition(roomState);
+  if (Number.isFinite(video.duration) && expected > video.duration - 1) {
+    stopNudge(video);
+    return;
+  }
+  const drift = expected - video.currentTime; // positive: we are behind
+  const size = Math.abs(drift);
+  if (size > SEEK_THRESHOLD_S) {
+    if (Date.now() - lastCorrectionSeekAt < SEEK_COOLDOWN_MS) return;
+    lastCorrectionSeekAt = Date.now();
+    stopNudge(video);
+    seekAsRemote(video, expected);
+  } else if (size > NUDGE_THRESHOLD_S) {
+    const nudge = Math.max(
+      -MAX_NUDGE,
+      Math.min(MAX_NUDGE, drift / NUDGE_TIME_CONSTANT_S),
+    );
+    setNudge(video, Math.round((1 + nudge) * 100) / 100);
+  } else if (size < SETTLED_THRESHOLD_S) {
+    stopNudge(video);
+  }
+}
+
+function startDriftCorrection() {
+  stopDriftCorrection();
+  driftTimer = setInterval(correctDrift, DRIFT_CHECK_MS);
+}
+
+function stopDriftCorrection() {
+  if (driftTimer) clearInterval(driftTimer);
+  driftTimer = null;
+  stopNudge(activeVideo);
+}
+
 // --- Helpers ---
 function safeSendMessage(message) {
   if (!chrome.runtime?.id) {
@@ -54,6 +173,8 @@ function showToast(text) {
 
 // --- НОВЕ: Логіка відключення відео ---
 function detachListeners() {
+  stopDriftCorrection();
+  roomState = null;
   if (activeVideo) {
     activeVideo.style.border = 'none';
     // activeVideo = null; // Залишаємо його, але знімаємо рамку
@@ -90,7 +211,10 @@ function attachListeners(video) {
   }
 
   // Якщо якесь інше відео було активне, відключаємо його (на випадок, якщо користувач змінив відео на сторінці)
-  if (activeVideo) activeVideo.style.border = 'none';
+  if (activeVideo) {
+    stopDriftCorrection();
+    activeVideo.style.border = 'none';
+  }
 
   activeVideo = video;
   activeVideo.style.border = '4px solid #4CAF50';
@@ -112,7 +236,7 @@ function attachListeners(video) {
     isOwner = res.isOwner || false;
   });
 
-  const eventHandler = () => {
+  const eventHandler = (event) => {
     // Якщо це оновлення від сервера АБО ми ще не отримали перший стан сервера (isInitializing)
     // АБО activeVideo = null (після detach)
     if (isRemoteUpdate || isInitializing || !activeVideo) return;
@@ -123,14 +247,27 @@ function attachListeners(video) {
       return;
     }
 
+    // Pressing play while the room is already playing (e.g. autoplay was blocked) means
+    // "catch up", not "everyone jump to where I am".
+    if (event.type === 'play' && roomState && isPlayingStatus(roomState)) {
+      const expected = expectedPosition(roomState);
+      if (Math.abs(activeVideo.currentTime - expected) > SEEK_THRESHOLD_S) {
+        seekAsRemote(activeVideo, expected);
+      }
+      return;
+    }
+
     setTimeout(() => {
       if (isRemoteUpdate || isInitializing || !activeVideo) return;
 
       const status = {
         playerStatus: activeVideo.paused ? 'PAUSE' : 'PLAYING',
         second: activeVideo.currentTime,
-        timestamp: Date.now(),
+        timestamp: serverNow(),
       };
+      // Our own drift corrections and remote changes that already match the room are not news.
+      if (matchesRoom(status)) return;
+      roomState = status;
       safeSendMessage({ action: 'update-status', status: status });
     }, 100);
   };
@@ -139,6 +276,7 @@ function attachListeners(video) {
   activeVideo.addEventListener('play', eventHandler);
   activeVideo.addEventListener('pause', eventHandler);
   activeVideo.addEventListener('seeked', eventHandler);
+  startDriftCorrection();
 }
 
 // --- Sync Logic ---
@@ -156,10 +294,16 @@ function applyRemoteStatus(serverState) {
   }
 
   isRemoteUpdate = true;
+  roomState = serverState;
 
-  const delta = Math.abs(activeVideo.currentTime - serverState.second);
-  if (delta > 0.5) {
-    activeVideo.currentTime = serverState.second;
+  // The state was stamped when it was sent: a playing video has moved on since then.
+  const target = expectedPosition(serverState);
+  const delta = Math.abs(activeVideo.currentTime - target);
+  const threshold = isPlayingStatus(serverState)
+    ? APPLY_SEEK_THRESHOLD_S
+    : PAUSED_SEEK_THRESHOLD_S;
+  if (delta > threshold) {
+    activeVideo.currentTime = target;
   }
 
   if (serverState.playerStatus === 'PLAYING') {
@@ -215,6 +359,9 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     }
     if (changes.isOwner) {
       isOwner = changes.isOwner.newValue || false;
+    }
+    if (changes.clock && changes.clock.newValue) {
+      clockOffset = changes.clock.newValue.offset || 0;
     }
   }
 });

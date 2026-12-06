@@ -1,6 +1,6 @@
 import type { Logger } from '../logger.js';
 import type { RoomStore } from '../persistence/room-store.js';
-import type { PlayerState, SettingsPatch } from '../protocol.js';
+import type { PlayerState, RoomRestore, SettingsPatch } from '../protocol.js';
 import { KeyedMutex } from './keyed-mutex.js';
 import {
   type Connection,
@@ -10,7 +10,9 @@ import {
   broadcast,
   canChangeSettings,
   canControlPlayback,
+  currentPlayerState,
   initialPlayerState,
+  normalizeTimestamp,
   mergeSettings,
   randomRoomId,
   randomRoomName,
@@ -27,6 +29,8 @@ export const ERRORS = {
 } as const;
 
 const MAX_ROOM_ID_ATTEMPTS = 50;
+/** Room codes are three digits (rooms.id is VARCHAR(3)); only such codes can be recreated. */
+const ROOM_ID_PATTERN = /^\d{3}$/;
 
 export type RoomServiceOptions = {
   random?: () => number;
@@ -125,14 +129,23 @@ export class RoomService {
     return room;
   }
 
+  /**
+   * Joins a live room, else one restored from storage. If neither exists and the client sent
+   * `restore` (it was in this room before the server restarted), the room is recreated from
+   * what the client remembers.
+   */
   async joinRoom(
     roomId: string,
     userId: string,
     connection: Connection,
+    restore?: RoomRestore,
   ): Promise<Room | null> {
     return this.lock.run(roomId, async () => {
       try {
-        const room = this.rooms.get(roomId) ?? (await this.restoreRoom(roomId));
+        const room =
+          this.rooms.get(roomId) ??
+          (await this.restoreRoom(roomId)) ??
+          (restore ? await this.recreateRoom(roomId, userId, restore) : null);
         if (!room) {
           connection.send({ action: 'error', message: ERRORS.roomNotFound });
           return null;
@@ -188,11 +201,13 @@ export class RoomService {
   getState(roomId: string, connection: Connection): void {
     const room = this.rooms.get(roomId);
     if (!room) return;
+    const now = this.now();
     connection.send({
       action: 'sync-video',
-      state: room.playerState,
+      state: currentPlayerState(room.playerState, now),
       videoUrl: room.videoUrl,
       initiatorId: 'server',
+      serverTime: now,
     });
   }
 
@@ -208,7 +223,8 @@ export class RoomService {
   ): boolean {
     const room = this.rooms.get(roomId);
     if (!room || !canControlPlayback(room, userId)) return false;
-    applyVideoUpdate(room, update, this.now());
+    const now = this.now();
+    applyVideoUpdate(room, update, now);
     broadcast(
       room,
       {
@@ -216,6 +232,7 @@ export class RoomService {
         state: room.playerState,
         videoUrl: room.videoUrl,
         initiatorId: userId,
+        serverTime: now,
       },
       connection,
     );
@@ -292,6 +309,47 @@ export class RoomService {
     };
     this.rooms.set(roomId, room);
     this.logger.info({ roomId }, 'Room restored from storage');
+    return room;
+  }
+
+  private async recreateRoom(
+    roomId: string,
+    userId: string,
+    restore: RoomRestore,
+  ): Promise<Room | null> {
+    if (!ROOM_ID_PATTERN.test(roomId) || this.reserved.has(roomId)) return null;
+    const now = this.now();
+    const ownerId = restore.ownerId ?? userId;
+    const hosts = [
+      ownerId,
+      ...(restore.hosts ?? []).filter((id) => id !== ownerId),
+    ];
+    const room: Room = {
+      id: roomId,
+      name: restore.roomName ?? randomRoomName(this.random),
+      ownerId,
+      hosts,
+      settings: mergeSettings({ ...DEFAULT_SETTINGS }, restore.settings ?? {}),
+      videoUrl: restore.videoUrl ?? null,
+      playerState: restore.playerState
+        ? {
+            ...restore.playerState,
+            timestamp: normalizeTimestamp(restore.playerState.timestamp, now),
+          }
+        : initialPlayerState(now),
+      members: new Map(),
+    };
+    await this.store.createRoom({
+      id: roomId,
+      name: room.name,
+      ownerId,
+      settings: room.settings,
+    });
+    this.rooms.set(roomId, room);
+    this.logger.info(
+      { roomId, userId },
+      'Room recreated by reconnecting client',
+    );
     return room;
   }
 

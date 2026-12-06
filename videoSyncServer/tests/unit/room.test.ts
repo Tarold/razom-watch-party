@@ -4,7 +4,9 @@ import {
   ROOM_EMOJIS,
   applyVideoUpdate,
   canControlPlayback,
+  currentPlayerState,
   mergeSettings,
+  normalizeTimestamp,
   randomRoomId,
   randomRoomName,
   roleOf,
@@ -119,5 +121,34 @@ describe('transferOwnership', () => {
 
   it('returns undefined for an empty room', () => {
     expect(transferOwnership(makeRoom())).toBeUndefined();
+  });
+});
+
+describe('playback clock', () => {
+  const now = 1_700_000_000_000;
+
+  it('extrapolates a playing video and re-stamps it', () => {
+    expect(
+      currentPlayerState(
+        { playerStatus: 'PLAYING', second: 10, timestamp: now - 2_500 },
+        now,
+      ),
+    ).toEqual({ playerStatus: 'PLAYING', second: 12.5, timestamp: now });
+  });
+
+  it('leaves a paused video where it is', () => {
+    const paused = {
+      playerStatus: 'PAUSE',
+      second: 10,
+      timestamp: now - 9_000,
+    };
+    expect(currentPlayerState(paused, now)).toBe(paused);
+  });
+
+  it('keeps timestamps within the allowed skew and replaces the rest', () => {
+    expect(normalizeTimestamp(now - 200, now)).toBe(now - 200);
+    expect(normalizeTimestamp(now + 200, now)).toBe(now);
+    expect(normalizeTimestamp(now - 60_000, now)).toBe(now);
+    expect(normalizeTimestamp(Number.NaN, now)).toBe(now);
   });
 });

@@ -22,6 +22,19 @@ export const settingsPatchSchema = z.object({
   autoSyncUrl: z.boolean().optional(),
 });
 
+/**
+ * What a reconnecting client remembers about its room. If the server restarted and lost the
+ * room, it is recreated from this, so the session continues with the same code.
+ */
+export const roomRestoreSchema = z.object({
+  roomName: z.string().min(1).max(64).optional(),
+  ownerId: userIdSchema.optional(),
+  hosts: z.array(userIdSchema).max(100).optional(),
+  settings: settingsPatchSchema.optional(),
+  videoUrl: urlSchema.nullish(),
+  playerState: playerStateSchema.optional(),
+});
+
 const base = { userId: userIdSchema };
 
 export const clientMessageSchema = z.discriminatedUnion('action', [
@@ -31,7 +44,18 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
     roomId: z.unknown().optional(), // the extension sends `roomId: undefined`
     payload: z.object({ url: urlSchema.optional() }).nullish(),
   }),
-  z.object({ ...base, action: z.literal('join-room'), roomId: roomIdSchema }),
+  z.object({
+    ...base,
+    action: z.literal('join-room'),
+    roomId: roomIdSchema,
+    restore: roomRestoreSchema.optional(),
+  }),
+  /** Clock sync and keep-alive: answered with `pong` carrying the server time. */
+  z.object({
+    ...base,
+    action: z.literal('ping'),
+    clientTime: z.number(),
+  }),
   z.object({
     ...base,
     action: z.literal('leave-room'),
@@ -58,6 +82,7 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 export type PlayerState = z.infer<typeof playerStateSchema>;
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;
+export type RoomRestore = z.infer<typeof roomRestoreSchema>;
 
 export type RoomSettings = { democracy: boolean; autoSyncUrl: boolean };
 
@@ -76,7 +101,10 @@ export type ServerMessage =
       videoUrl: string | null;
       /** userId of whoever caused the change, or 'server' for a direct get-state reply. */
       initiatorId: string;
+      /** Server clock when this was sent; `state.timestamp` is on the same clock. */
+      serverTime: number;
     }
+  | { action: 'pong'; clientTime: number; serverTime: number }
   | {
       action: 'room-meta-update';
       users: string[];

@@ -1,0 +1,18 @@
+# Render Blueprint: free WebSocket server for SyncPlayer.
+# Render dashboard → New → Blueprint → pick this repository and the `render` branch.
+services:
+  - type: web
+    name: syncplayer
+    runtime: docker
+    plan: free
+    region: frankfurt # closest to Europe; Render passes PORT (10000), which the server reads
+    branch: render
+    rootDir: videoSyncServer
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      # No DATABASE_URL: rooms live in memory. If the instance restarts, the extension
+      # reconnects and recreates its room from what it remembers.
+      - key: LOG_LEVEL
+        value: info

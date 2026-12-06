@@ -218,6 +218,7 @@ describe('RoomService', () => {
         state: playing,
         videoUrl: 'https://v.example',
         initiatorId: 'bob',
+        serverTime: NOW,
       });
     });
 
@@ -272,6 +273,7 @@ describe('RoomService', () => {
           state: { playerStatus: 'INIT', second: 0, timestamp: NOW },
           videoUrl: 'https://v.example',
           initiatorId: 'server',
+          serverTime: NOW,
         },
       ]);
       expect(conn('alice').messages).toEqual([]);
@@ -321,6 +323,117 @@ describe('RoomService', () => {
       expect(connection.messages).toEqual([
         { action: 'error', message: 'Room not found' },
       ]);
+    });
+  });
+
+  describe('playback clock', () => {
+    let clock: number;
+    let timed: RoomService;
+
+    beforeEach(() => {
+      clock = NOW;
+      timed = new RoomService(new MemoryRoomStore(), silentLogger, {
+        random: sequence(0.5),
+        now: () => clock,
+      });
+    });
+
+    it('gives a late joiner the extrapolated position of a playing video', async () => {
+      const alice = new FakeConnection();
+      const room = await timed.createRoom('alice', alice, 'https://v.example');
+      if (!room) throw new Error('room not created');
+      timed.videoUpdate(
+        room.id,
+        'alice',
+        {
+          playerState: { playerStatus: 'PLAYING', second: 10, timestamp: NOW },
+        },
+        alice,
+      );
+
+      clock = NOW + 60_000;
+      const bob = new FakeConnection();
+      timed.getState(room.id, bob);
+
+      expect(bob.last()).toEqual({
+        action: 'sync-video',
+        state: { playerStatus: 'PLAYING', second: 70, timestamp: NOW + 60_000 },
+        videoUrl: 'https://v.example',
+        initiatorId: 'server',
+        serverTime: NOW + 60_000,
+      });
+    });
+
+    it('replaces a client timestamp far from the server clock', async () => {
+      const alice = new FakeConnection();
+      const room = await timed.createRoom('alice', alice, undefined);
+      if (!room) throw new Error('room not created');
+      timed.videoUpdate(
+        room.id,
+        'alice',
+        {
+          playerState: {
+            playerStatus: 'PAUSE',
+            second: 5,
+            timestamp: NOW - 3_600_000,
+          },
+        },
+        alice,
+      );
+      expect(room.playerState.timestamp).toBe(NOW);
+    });
+  });
+
+  describe('joinRoom with restore', () => {
+    const restore = {
+      roomName: '🍿🎬🚀',
+      ownerId: 'alice',
+      hosts: ['alice', 'carol'],
+      settings: { democracy: false },
+      videoUrl: 'https://v.example/film',
+      playerState: { playerStatus: 'PLAYING', second: 300, timestamp: NOW },
+    };
+
+    it('recreates a room the server lost, keeping its code, owner and playback', async () => {
+      const bob = new FakeConnection();
+      const room = await service.joinRoom('777', 'bob', bob, restore);
+
+      expect(room).toMatchObject({
+        id: '777',
+        name: '🍿🎬🚀',
+        ownerId: 'alice',
+        hosts: ['alice', 'carol'],
+        settings: { democracy: false, autoSyncUrl: false },
+        videoUrl: 'https://v.example/film',
+        playerState: restore.playerState,
+      });
+      expect(bob.ofType('joined')[0]).toMatchObject({
+        roomId: '777',
+        isOwner: false,
+      });
+      expect(await store.roomExists('777')).toBe(true);
+    });
+
+    it('joins the live room and ignores restore data when the room exists', async () => {
+      const { room } = await roomWith('dave');
+      const bob = new FakeConnection();
+      const joined = await service.joinRoom(room.id, 'bob', bob, restore);
+      expect(joined).toBe(room);
+      expect(room.ownerId).toBe('dave');
+    });
+
+    it('does not recreate rooms with codes the server never issues', async () => {
+      const bob = new FakeConnection();
+      expect(await service.joinRoom('abc', 'bob', bob, restore)).toBeNull();
+      expect(bob.last()).toEqual({
+        action: 'error',
+        message: ERRORS.roomNotFound,
+      });
+    });
+
+    it('still reports a missing room when no restore data is sent', async () => {
+      const bob = new FakeConnection();
+      expect(await service.joinRoom('777', 'bob', bob)).toBeNull();
     });
   });
 });

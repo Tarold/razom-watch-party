@@ -12,7 +12,16 @@ function showScreen(name) {
 // Оновлення UI на основі даних зі сховища
 function updateUI() {
   chrome.storage.local.get(
-    ['roomId', 'roomName', 'connected', 'isOwner', 'settings', 'videoAttached'],
+    [
+      'roomId',
+      'roomName',
+      'connected',
+      'reconnecting',
+      'isOwner',
+      'settings',
+      'videoAttached',
+      'clock',
+    ],
     (data) => {
       if (data.roomId) {
         showScreen('room');
@@ -22,7 +31,14 @@ function updateUI() {
 
         // 1. Статус Сервера
         const statusEl = document.getElementById('connection-status');
-        statusEl.textContent = data.connected ? 'Server: OK' : 'Server: Off';
+        const ping = data.clock && data.clock.rtt;
+        if (data.connected) {
+          statusEl.textContent = ping ? `Server: OK · ${ping} ms` : 'Server: OK';
+        } else {
+          statusEl.textContent = data.reconnecting
+            ? 'Server: reconnecting… ⏳'
+            : 'Server: Off';
+        }
         statusEl.className = `status-badge ${
           data.connected ? 'status-connected' : 'status-disconnected'
         }`;

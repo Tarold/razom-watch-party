@@ -76,4 +76,28 @@ describe('parseClientMessage', () => {
     const result = parseClientMessage(JSON.stringify(message));
     expect(result.ok).toBe(false);
   });
+
+  it('accepts ping and join-room with restore data', () => {
+    expect(
+      parseClientMessage(
+        JSON.stringify({ action: 'ping', userId: 'u1', clientTime: 123 }),
+      ),
+    ).toEqual({
+      ok: true,
+      message: { action: 'ping', userId: 'u1', clientTime: 123 },
+    });
+    const join = parseClientMessage(
+      JSON.stringify({
+        action: 'join-room',
+        userId: 'u1',
+        roomId: '555',
+        restore: {
+          ownerId: 'u2',
+          settings: { democracy: false },
+          playerState: { playerStatus: 'PAUSE', second: 4, timestamp: 1 },
+        },
+      }),
+    );
+    expect(join.ok).toBe(true);
+  });
 });

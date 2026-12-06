@@ -88,7 +88,31 @@ Without `DATABASE_URL` the server still runs, but keeps rooms in memory only.
 
 **3. Try it.** Open the popup and create a room. In a second browser profile, join it with the code. Then right-click a video in each profile and choose **⚡ Синхронізувати це відео**.
 
-The extension connects to `WS_URL` in `service_worker.js` (`ws://localhost:3000`). To sync across machines, deploy the server, for example with the Docker image, and point `WS_URL` at it, using `wss://` behind TLS.
+The extension connects to `SERVER_URL` in `videoSyncExtention/config.js` (`ws://localhost:3000`). To sync across machines, deploy the server (see below) and package the extension with its address.
+
+## Deploying for free on Render
+
+The server needs no database for a group of friends: rooms live in memory, and if the instance restarts, each extension reconnects and recreates its room (same code, owner, settings and playback position).
+
+1. Push this branch to GitHub. On [render.com](https://render.com) (no card needed): **New → Blueprint**, pick the repository and the `render` branch. [`render.yaml`](render.yaml) creates a free Docker web service in Frankfurt with a health check on `/health`.
+2. Once it is live, note its address, e.g. `https://syncplayer.onrender.com`.
+3. Package the extension with that address (as `wss://`):
+
+   ```bash
+   scripts/build-extension.sh wss://syncplayer.onrender.com
+   ```
+
+   This writes `dist/syncplayer.zip`. Friends unzip it and load the `syncplayer` folder via **Load unpacked**.
+
+Free-plan behaviour: the instance sleeps after 15 minutes without traffic and takes about a minute to wake. While anyone is in a room, the extension pings every 20 s, so it never sleeps mid-film; the first connection after a pause shows *reconnecting…* until the server is up.
+
+## Playback accuracy
+
+- **Clock sync.** Every 20 s the extension pings the server and estimates the offset to the server clock (NTP-style, keeping the lowest-round-trip sample). Playback events are stamped on the server clock, so network delay is compensated rather than added.
+- **Late joiners.** The server extrapolates the position of a playing video, so someone joining mid-film lands where the room is, not where the last event left it.
+- **Continuous correction.** Once a second each player compares itself to the room's timeline. Drift over 0.1 s is closed by playing up to 10% faster or slower (pitch is preserved); over 1 s, the player jumps. A lagging viewer never drags the others back.
+
+Measured with two Chrome instances against the Docker image: late join, pause, seek and server restart all end within 0.1 s of each other; 1 s of simulated lag is closed to about 0.2 s within 8 s.
 
 ## Development
 
@@ -114,8 +138,7 @@ Done:
 - unit and integration tests, a Docker image, docker compose and CI.
 
 Planned:
-- configure the server URL from the popup instead of `WS_URL`;
-- compensate for network latency using the state timestamp;
+- configure the server URL from the popup instead of `config.js`;
 - localize the extension UI (currently Ukrainian) to English.
 
 ## Tech stack

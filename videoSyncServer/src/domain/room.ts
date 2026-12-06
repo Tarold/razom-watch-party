@@ -64,6 +64,31 @@ export function initialPlayerState(now: number): PlayerState {
   return { playerStatus: 'INIT', second: 0, timestamp: now };
 }
 
+/**
+ * Clients stamp playback events with their estimate of the server clock. Anything outside
+ * this window (a client without clock sync, a skewed clock) is replaced by the receive time.
+ */
+export const MAX_TIMESTAMP_SKEW_MS = 10_000;
+
+export function normalizeTimestamp(timestamp: number, now: number): number {
+  if (!Number.isFinite(timestamp)) return now;
+  if (timestamp > now || now - timestamp > MAX_TIMESTAMP_SKEW_MS) return now;
+  return timestamp;
+}
+
+/**
+ * The state as of `now`: a playing video has moved on since its last event, so its position
+ * is extrapolated and re-stamped. Late joiners get where the room is, not where it was.
+ */
+export function currentPlayerState(
+  state: PlayerState,
+  now: number,
+): PlayerState {
+  if (state.playerStatus !== 'PLAYING') return state;
+  const elapsed = Math.max(0, now - state.timestamp) / 1000;
+  return { ...state, second: state.second + elapsed, timestamp: now };
+}
+
 export function canControlPlayback(room: Room, userId: string): boolean {
   return room.settings.democracy || room.hosts.includes(userId);
 }
@@ -90,7 +115,10 @@ export function applyVideoUpdate(
   now: number,
 ): void {
   if (update.playerState) {
-    room.playerState = update.playerState;
+    room.playerState = {
+      ...update.playerState,
+      timestamp: normalizeTimestamp(update.playerState.timestamp, now),
+    };
   }
   if (update.videoUrl && update.videoUrl !== room.videoUrl) {
     room.videoUrl = update.videoUrl;

@@ -90,11 +90,13 @@ describe('WebSocket server with PostgreSQL', () => {
 
     const playerState = { playerStatus: 'PLAYING', second: 42.5, timestamp: 1 };
     bob.send({ action: 'video-update', roomId, payload: { playerState } });
+    // timestamp 1 is far outside the allowed clock skew, so the server re-stamps it.
     expect(await alice.next('sync-video')).toEqual({
       action: 'sync-video',
-      state: playerState,
+      state: { ...playerState, timestamp: expect.any(Number) as number },
       videoUrl: 'https://video.example/1',
       initiatorId: 'user_2',
+      serverTime: expect.any(Number) as number,
     });
     await bob.expectNone('sync-video');
 

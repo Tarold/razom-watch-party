@@ -30,6 +30,12 @@ try {
   assert.equal((await bob.next('sync-video')).initiatorId, 'server');
   console.log('✓ get-state → sync-video');
 
+  bob.send({ action: 'ping', clientTime: 42 });
+  const pong = await bob.next('pong');
+  assert.equal(pong.clientTime, 42);
+  assert.equal(typeof pong.serverTime, 'number');
+  console.log('✓ ping → pong with server time');
+
   const playerState = {
     playerStatus: 'PLAYING',
     second: 12.3,

@@ -114,12 +114,20 @@ export function createSyncServer({
           message.roomId,
           message.userId,
           session,
+          message.restore,
         );
         if (room) session.roomId = room.id;
         break;
       }
       case 'leave-room':
         await leaveCurrentRoom(session);
+        break;
+      case 'ping':
+        session.send({
+          action: 'pong',
+          clientTime: message.clientTime,
+          serverTime: Date.now(),
+        });
         break;
       case 'get-state':
         service.getState(message.roomId, session);
