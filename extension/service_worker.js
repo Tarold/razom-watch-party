@@ -406,6 +406,8 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
   }
 
   if (req.action === 'video-detached-manual') {
+    // A late echo from a tab we already moved away from must not unsync the new one.
+    if (syncFrame && sender.tab && sender.tab.id !== syncFrame.tabId) return;
     syncFrame = null;
     localVideo = null;
     setSuspended(false);
@@ -573,6 +575,7 @@ async function syncVideoInTab(tabId, clickedFrameId) {
 
   // Only one video in one frame of one tab follows the room.
   if (syncedTabId && syncedTabId !== tabId) detachVideo(syncedTabId);
+  dropPendingOpen(tabId);
 
   let frameId = null;
   if (clickedFrameId !== undefined) {
@@ -648,6 +651,14 @@ let syncFrame = null; // { tabId, frameId } of the synced video
 let suspended = false; // our video is not the room's: nothing is sent or applied
 let pendingOpen = null; // { tabId, until }: a tab we opened for the room's video
 let autoOpenTimer = null;
+
+/** A tab we were opening for the room gives way to another tab: it leaves the group. */
+function dropPendingOpen(exceptTabId) {
+  if (!pendingOpen || pendingOpen.tabId === exceptTabId) return;
+  const { tabId } = pendingOpen;
+  pendingOpen = null;
+  if (!syncFrame || syncFrame.tabId !== tabId) ungroupTab(tabId);
+}
 
 chrome.storage.local.get(
   ['roomVideo', 'localVideo', 'syncFrame', 'suspended'],
@@ -773,6 +784,7 @@ async function onLocalVideo(sender, info, status, explicit) {
     chrome.tabs.sendMessage(syncFrame.tabId, { action: 'release-video' }).catch(() => {});
     ungroupTab(syncFrame.tabId);
   }
+  dropPendingOpen(tabId);
   syncFrame = { tabId, frameId: sender.frameId };
   groupTab(tabId);
   localVideo = video;
@@ -889,14 +901,20 @@ function samePage(a, b) {
 }
 
 /** A tab we may navigate away without losing anything the user cares about. */
-function isReplaceable(tab, video) {
-  if (!tab || !tab.url) return false;
-  if (/^(chrome|edge|about):\/\/(newtab|new-tab-page)/.test(tab.url)) return true;
-  try {
-    return new URL(tab.url).origin === new URL(video.pageUrl).origin;
-  } catch (err) {
-    return false;
+/** Only an empty new tab may be taken over; a page the user is reading never is. */
+function isReplaceable(tab) {
+  return Boolean(tab && tab.url) && /^(chrome|edge|about):\/\/(newtab|new-tab-page)/.test(tab.url);
+}
+
+/** Where a new tab for the room goes: next to the synced tab, else in a window with our group. */
+async function newTabPlace() {
+  const synced = syncFrame && (await chrome.tabs.get(syncFrame.tabId).catch(() => null));
+  if (synced) return { windowId: synced.windowId, index: synced.index + 1 };
+  for (const [windowId, groupId] of Object.entries(syncGroups)) {
+    const tabs = await chrome.tabs.query({ groupId }).catch(() => []);
+    if (tabs.length) return { windowId: Number(windowId), index: tabs[tabs.length - 1].index + 1 };
   }
+  return {};
 }
 
 /**
@@ -912,9 +930,10 @@ async function openRoomVideo(video, replace) {
     if (syncFrame) tab = await chrome.tabs.get(syncFrame.tabId).catch(() => null);
     if (!tab) {
       const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      if (isReplaceable(active, video)) tab = active;
+      if (isReplaceable(active)) tab = active;
     }
   }
+  const place = tab ? {} : await newTabPlace();
   if (syncFrame && (!tab || tab.id !== syncFrame.tabId)) {
     chrome.tabs.sendMessage(syncFrame.tabId, { action: 'release-video' }).catch(() => {});
     ungroupTab(syncFrame.tabId);
@@ -932,7 +951,8 @@ async function openRoomVideo(video, replace) {
   } else if (tab) {
     await chrome.tabs.update(tab.id, { url: video.pageUrl, active: true });
   } else {
-    tab = await chrome.tabs.create({ url: video.pageUrl });
+    tab = await chrome.tabs.create({ url: video.pageUrl, ...place });
+    if (place.windowId) chrome.windows.update(place.windowId, { focused: true }).catch(() => {});
   }
   pendingOpen = { tabId: tab.id, until: Date.now() + PENDING_OPEN_MS };
   groupTab(tab.id);
@@ -946,6 +966,9 @@ async function openRoomVideo(video, replace) {
   setTimeout(() => {
     if (pendingOpen && pendingOpen.tabId === tabId) {
       pendingOpen = null;
+      // Nothing synced in it: it must not sit in the group as ⏳.
+      if (!syncFrame || syncFrame.tabId !== tabId) ungroupTab(tabId);
+      renderGroups();
       sendToFrame(tabId, 0, {
         action: 'toast',
         text: t('toastRoomVideoMissing'),

@@ -21,7 +21,7 @@ function makeRoom(overrides: Partial<Room> = {}): Room {
     name: '🍿🍿🍿',
     ownerId: 'owner',
     hosts: ['owner'],
-    settings: { democracy: true, autoSyncUrl: false, startDelayMs: 1500 },
+    settings: { democracy: true, startDelayMs: 1500 },
     videoUrl: null,
     video: null,
     playerState: { playerStatus: 'INIT', second: 0, timestamp: 0 },
@@ -48,7 +48,7 @@ describe('permissions', () => {
 
   it('restricts playback to hosts when democracy is off', () => {
     const room = makeRoom({
-      settings: { democracy: false, autoSyncUrl: false, startDelayMs: 1500 },
+      settings: { democracy: false, startDelayMs: 1500 },
     });
     expect(canControlPlayback(room, 'guest')).toBe(false);
     expect(canControlPlayback(room, 'owner')).toBe(true);
@@ -72,7 +72,7 @@ describe('currentPlayerState before a scheduled start', () => {
 
 describe('mergeSettings start delay', () => {
   it('keeps the delay unless patched', () => {
-    const base = { democracy: true, autoSyncUrl: false, startDelayMs: 1500 };
+    const base = { democracy: true, startDelayMs: 1500 };
     expect(mergeSettings(base, { democracy: false }).startDelayMs).toBe(1500);
     expect(mergeSettings(base, { startDelayMs: 0 }).startDelayMs).toBe(0);
   });
@@ -211,10 +211,10 @@ describe('mergeSettings', () => {
   it('only overrides provided keys', () => {
     expect(
       mergeSettings(
-        { democracy: true, autoSyncUrl: false, startDelayMs: 1500 },
+        { democracy: true, startDelayMs: 1500 },
         { democracy: false },
       ),
-    ).toEqual({ democracy: false, autoSyncUrl: false, startDelayMs: 1500 });
+    ).toEqual({ democracy: false, startDelayMs: 1500 });
   });
 });
 

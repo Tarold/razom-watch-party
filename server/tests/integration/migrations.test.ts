@@ -36,6 +36,7 @@ describe('migrations', () => {
       '002_align_settings_defaults.sql',
       '003_use_timestamptz.sql',
       '004_start_delay.sql',
+      '005_drop_auto_sync_url.sql',
     ]);
 
     // Existing rows keep their values; new rows get the runtime defaults.
@@ -46,13 +47,13 @@ describe('migrations', () => {
     const { rows } = await pool.query<{
       room_id: string;
       democracy: boolean;
-      auto_sync_url: boolean;
+      start_delay_ms: number;
     }>(
-      'SELECT room_id, democracy, auto_sync_url FROM room_settings ORDER BY room_id',
+      'SELECT room_id, democracy, start_delay_ms FROM room_settings ORDER BY room_id',
     );
     expect(rows).toEqual([
-      { room_id: '111', democracy: false, auto_sync_url: true },
-      { room_id: '222', democracy: true, auto_sync_url: false },
+      { room_id: '111', democracy: false, start_delay_ms: 1500 },
+      { room_id: '222', democracy: true, start_delay_ms: 1500 },
     ]);
   });
 

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PostgresRoomStore } from '../../src/persistence/postgres-store.js';
 import { freshDatabase, truncateAll } from './db.js';
 
-const DEFAULTS = { democracy: true, autoSyncUrl: false, startDelayMs: 1500 };
+const DEFAULTS = { democracy: true, startDelayMs: 1500 };
 
 describe('PostgresRoomStore', () => {
   let pool: pg.Pool;
@@ -60,12 +60,10 @@ describe('PostgresRoomStore', () => {
     await seedRoom();
     await store.updateSettings('123', {
       democracy: false,
-      autoSyncUrl: true,
       startDelayMs: 0,
     });
     expect((await store.findRoom('123'))?.settings).toEqual({
       democracy: false,
-      autoSyncUrl: true,
       startDelayMs: 0,
     });
   });

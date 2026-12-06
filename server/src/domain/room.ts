@@ -32,7 +32,6 @@ export type Room = {
 /** Runtime defaults. Migration 002 aligns the database column defaults with these. */
 export const DEFAULT_SETTINGS: Readonly<RoomSettings> = {
   democracy: true,
-  autoSyncUrl: false,
   startDelayMs: 1500,
 };
 
@@ -178,7 +177,6 @@ export function mergeSettings(
 ): RoomSettings {
   return {
     democracy: patch.democracy ?? current.democracy,
-    autoSyncUrl: patch.autoSyncUrl ?? current.autoSyncUrl,
     startDelayMs: patch.startDelayMs ?? current.startDelayMs,
   };
 }

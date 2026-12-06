@@ -107,7 +107,7 @@ function updateUI() {
         $('chk-democracy').checked = Boolean(data.settings && data.settings.democracy);
         const delay = data.settings && Number.isFinite(data.settings.startDelayMs)
           ? data.settings.startDelayMs
-          : 0;
+          : 1500; // the server's default
         for (const b of $('seg-start-delay').querySelectorAll('button')) {
           b.classList.toggle('on', Number(b.dataset.ms) === delay);
         }

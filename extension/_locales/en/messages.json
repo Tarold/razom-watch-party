@@ -108,7 +108,7 @@
     "message": "Or press Alt+Shift+S, or drag the tab into the ▶ code group"
   },
   "democracy": {
-    "message": "Everyone controls"
+    "message": "Anyone controls & picks videos"
   },
   "startDelay": {
     "message": "Start delay, s"
@@ -144,7 +144,7 @@
     "message": "Open the next videos"
   },
   "prefReplaceTab": {
-    "message": "In the current tab"
+    "message": "In the group’s tab"
   },
   "errRoomNotFound": {
     "message": "Room not found"

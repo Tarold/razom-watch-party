@@ -21,7 +21,6 @@ export const playerStateSchema = z.object({
 
 export const settingsPatchSchema = z.object({
   democracy: z.boolean().optional(),
-  autoSyncUrl: z.boolean().optional(),
   /** Play/seek take effect this long after they are sent, for everyone (0 = immediately). */
   startDelayMs: z.number().int().min(0).max(5000).optional(),
 });
@@ -104,7 +103,6 @@ export type VideoInfo = z.infer<typeof videoInfoSchema>;
 
 export type RoomSettings = {
   democracy: boolean;
-  autoSyncUrl: boolean;
   startDelayMs: number;
 };
 

@@ -66,7 +66,7 @@ describe('WebSocket server with PostgreSQL', () => {
     expect(joined).toMatchObject({
       roomId: expect.stringMatching(/^\d{3}$/) as string,
       isOwner: true,
-      settings: { democracy: true, autoSyncUrl: false, startDelayMs: 1500 },
+      settings: { democracy: true, startDelayMs: 1500 },
       videoUrl: 'https://video.example/1',
     });
     const { roomId } = joined;
@@ -107,7 +107,7 @@ describe('WebSocket server with PostgreSQL', () => {
       payload: { settings: { democracy: false } },
     });
     expect(await bob.next('room-meta-update')).toMatchObject({
-      settings: { democracy: false, autoSyncUrl: false, startDelayMs: 1500 },
+      settings: { democracy: false, startDelayMs: 1500 },
     });
 
     // Bob is no longer allowed to control playback; the update is dropped silently.
@@ -194,7 +194,7 @@ describe('WebSocket server with PostgreSQL', () => {
       roomId,
       roomName,
       isOwner: true,
-      settings: { democracy: false, autoSyncUrl: false, startDelayMs: 1500 },
+      settings: { democracy: false, startDelayMs: 1500 },
     });
   });
 });

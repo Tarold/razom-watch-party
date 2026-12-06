@@ -146,7 +146,7 @@ GitHub Actions ([`.github/workflows/server.yml`](.github/workflows/server.yml)) 
 Done:
 
 - server ported from a single JavaScript file to strict TypeScript, with an unchanged wire protocol;
-- rooms, members, roles and settings persisted in PostgreSQL with versioned migrations. Migration 002 aligns the old schema defaults (`democracy FALSE`, `auto_sync_url TRUE`) with the runtime defaults (democracy on, URL auto-sync off);
+- rooms, members, roles and settings persisted in PostgreSQL with versioned migrations. Migration 002 aligns the old schema defaults (`democracy FALSE`, `auto_sync_url TRUE`) with the runtime defaults (democracy on, URL auto-sync off); migration 005 drops the unused `auto_sync_url` column;
 - unit and integration tests, a Docker image, docker compose and CI.
 
 Planned:

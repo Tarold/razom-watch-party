@@ -108,7 +108,7 @@
     "message": "Або Alt+Shift+S, або перетягни вкладку в групу ▶ код"
   },
   "democracy": {
-    "message": "Всі керують"
+    "message": "Всі керують і змінюють відео"
   },
   "startDelay": {
     "message": "Старт через, с"
@@ -144,7 +144,7 @@
     "message": "Відкривати наступні відео"
   },
   "prefReplaceTab": {
-    "message": "У поточній вкладці"
+    "message": "У вкладці групи"
   },
   "errRoomNotFound": {
     "message": "Кімнату не знайдено"
