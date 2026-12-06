@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Разом: a bold R with a play button in its bowl -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff8a4c"/>
+      <stop offset="1" stop-color="#7b3fe4"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#g)"/>
+  <g fill="#fff" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="148" y="104" width="64" height="320" rx="32" stroke="none"/>
+    <path d="M180 136 H268 A80 80 0 0 1 268 296 H180" fill="none" stroke-width="64"/>
+    <path d="M256 300 L356 408" fill="none" stroke-width="64"/>
+  </g>
+  <path d="M244 186 L244 246 L292 216 Z" fill="#fff" stroke="#fff" stroke-width="14" stroke-linejoin="round"/>
+</svg>
