@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="uk">
+<html>
   <head>
     <meta charset="UTF-8" />
     <title>Разом</title>
@@ -210,9 +210,11 @@
         transform: rotate(90deg);
       }
       .prefs label.row {
-        font-size: 12px;
         padding-left: 38px;
         cursor: pointer;
+      }
+      .prefs label.row .grow {
+        white-space: normal;
       }
       .last {
         border-bottom: 0;
@@ -235,17 +237,17 @@
     <div id="screen-menu">
       <div class="row head">
         <svg class="logo"><use href="#R" /></svg>
-        <b class="grow">Разом</b>
+        <b class="grow" data-i18n="appName">Разом</b>
         <span class="muted small" id="version"></span>
       </div>
       <button id="btn-create" class="row">
-        <span class="ic">＋</span><span class="grow act">Створити кімнату</span>
+        <span class="ic">＋</span><span class="grow act" data-i18n="createRoom"></span>
       </button>
       <form id="join-form" class="row">
-        <span class="ic">→</span>
-        <span class="grow">Увійти за кодом</span>
+        <span class="ic"></span>
+        <span class="grow" data-i18n="joinByCode"></span>
         <input id="room-code-input" class="code-input" inputmode="numeric" maxlength="3" placeholder="000" autocomplete="off" />
-        <button id="btn-join-action" class="send" type="submit" title="Увійти">➤</button>
+        <button id="btn-join-action" class="send" type="submit" data-i18n-title="join">➤</button>
       </form>
       <div id="join-result" class="note"></div>
     </div>
@@ -255,34 +257,34 @@
       <div class="row head">
         <svg class="logo"><use href="#R" /></svg>
         <span id="display-room-id" class="code">---</span>
-        <button id="btn-copy" class="icon-btn" title="Скопіювати код">⧉</button>
+        <button id="btn-copy" class="icon-btn" data-i18n-title="copyCode">⧉</button>
         <span id="display-room-emoji" class="grow muted"></span>
         <span id="connection-status" class="muted small" title=""></span>
         <span id="connection-dot" class="dot"></span>
       </div>
       <div class="row">
         <span id="video-dot" class="dot"></span>
-        <span id="video-status" class="grow">Відео не підключено</span>
+        <span id="video-status" class="grow"></span>
       </div>
       <div id="offer" class="row hidden">
         <span class="ic">▶</span>
-        <span class="grow">Кімната: <b id="offer-title"></b></span>
-        <button id="btn-open-room-video" class="send">Відкрити</button>
+        <span class="grow"><span data-i18n="offerRoom"></span> <b id="offer-title"></b></span>
+        <button id="btn-open-room-video" class="send" data-i18n="open"></button>
       </div>
-      <button id="btn-sync-tab" class="row" title="Або Alt+Shift+S, або перетягни вкладку в групу ▶ код">
+      <button id="btn-sync-tab" class="row" data-i18n-title="syncTabHint">
         <span class="ic">⟳</span>
-        <span id="sync-tab-label" class="grow act">Синхронізувати цю вкладку</span>
+        <span id="sync-tab-label" class="grow act"></span>
       </button>
       <div id="sync-tab-result" class="note"></div>
       <div id="admin-controls" class="hidden">
         <label class="row">
           <span class="ic">👑</span>
-          <span class="grow">Всі керують</span>
+          <span class="grow" data-i18n="democracy"></span>
           <input type="checkbox" id="chk-democracy" class="switch" />
         </label>
         <div class="row">
           <span class="ic">⏱</span>
-          <span class="grow">Старт через, с</span>
+          <span class="grow" data-i18n="startDelay"></span>
           <span class="seg" id="seg-start-delay">
             <button data-ms="0">0</button>
             <button data-ms="1000">1</button>
@@ -293,21 +295,21 @@
         </div>
       </div>
       <button id="btn-unsync-video" class="row hidden">
-        <span class="ic">⊘</span><span class="grow">Відключити відео</span>
+        <span class="ic">⊘</span><span class="grow" data-i18n="unsync"></span>
       </button>
     </div>
 
     <!-- Always -->
     <details class="prefs" id="prefs">
       <summary class="row">
-        <span class="ic">⚙</span><span class="grow">Налаштування</span><span class="muted chev">›</span>
+        <span class="ic">⚙</span><span class="grow" data-i18n="settings"></span><span class="muted chev">›</span>
       </summary>
-      <label class="row"><span class="grow">Відкривати відео кімнати, коли входжу</span><input type="checkbox" id="pref-open-on-join" class="switch" /></label>
-      <label class="row"><span class="grow">Відкривати нове відео кімнати</span><input type="checkbox" id="pref-open-on-change" class="switch" /></label>
-      <label class="row"><span class="grow">У поточній вкладці (інакше в новій)</span><input type="checkbox" id="pref-replace-tab" class="switch" /></label>
+      <label class="row"><span class="grow" data-i18n="prefOpenOnJoin"></span><input type="checkbox" id="pref-open-on-join" class="switch" /></label>
+      <label class="row"><span class="grow" data-i18n="prefOpenOnChange"></span><input type="checkbox" id="pref-open-on-change" class="switch" /></label>
+      <label class="row"><span class="grow" data-i18n="prefReplaceTab"></span><input type="checkbox" id="pref-replace-tab" class="switch" /></label>
     </details>
     <button id="btn-leave" class="row last hidden">
-      <span class="ic">⏻</span><span class="grow muted">Вийти з кімнати</span>
+      <span class="ic">⏻</span><span class="grow muted" data-i18n="leave"></span>
     </button>
 
     <script src="popup.js"></script>

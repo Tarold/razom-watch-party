@@ -162,6 +162,15 @@ function safeSendMessage(message) {
   }
 }
 
+/** Text in the browser's language (_locales/uk or en). */
+function t(key, ...subs) {
+  try {
+    return chrome.i18n.getMessage(key, subs) || key;
+  } catch (err) {
+    return key; // the extension was reloaded under this page
+  }
+}
+
 // --- Look: palette "Кіно" (see popup.html) ---
 const UI = {
   bg: 'rgba(17,17,20,.88)',
@@ -182,11 +191,11 @@ function overlayHost() {
 function showToast(text) {
   const kinds = [
     [/✅/, UI.ok],
-    [/⏳/, UI.warn],
+    [/⏳|⏸/, UI.warn],
     [/⚠️|❌|🚫/, UI.accent],
   ];
   const colour = (kinds.find(([re]) => re.test(text)) || [null, UI.soft])[1];
-  const clean = text.replace(/\s*(✅|⏳|⚠️|❌|🚫|🔄|🎬)\s*/gu, ' ').trim();
+  const clean = text.replace(/\s*(✅|⏳|⏸|⚠️|❌|🚫|🔄|🎬)\s*/gu, ' ').trim();
 
   let stack = document.getElementById('razom-toasts');
   if (!stack) {
@@ -220,7 +229,7 @@ function detachListeners() {
   roomState = null;
   if (activeVideo) {
     // activeVideo = null; // Залишаємо його, але знімаємо рамку
-    showToast('Відео відключено від синхронізації 🚫');
+    showToast(t('toastDetached'));
   }
   // Відправляємо Service Worker, що ми відключилися (щоб скинути syncedTabId),
   // але тільки якщо activeVideo був встановлений, щоб уникнути спаму
@@ -603,7 +612,7 @@ function showJoinOverlay(video) {
     position: fixed; inset: 0; z-index: 2147483647; background: rgba(0,0,0,.55);
     display: flex; align-items: center; justify-content: center; cursor: pointer;`;
   const button = document.createElement('div');
-  button.textContent = '▶ Натисни, щоб приєднатися';
+  button.textContent = t('joinOverlay');
   button.style.cssText = `
     background: ${UI.accent}; color: #fff; padding: 12px 22px; border-radius: 10px;
     font: 600 16px Inter, "Segoe UI", Roboto, sans-serif; box-shadow: 0 4px 20px rgba(0,0,0,.5);`;
@@ -640,7 +649,7 @@ function attachListeners(video, explicit = true) {
   attachedKey = keyOf(video);
   suspended = false;
 
-  showToast('Відео знайдено! Перевірка стану кімнати... ⏳');
+  showToast(t('toastVideoFound'));
 
   // 1. Реєструємо вкладку та статус (для Service Worker). SW перевірить, чи є кімната.
   safeSendMessage({
@@ -890,7 +899,7 @@ function applyRemoteStatus(serverState) {
   if (isInitializing) {
     console.log('Initial sync complete ✅');
     isInitializing = false;
-    showToast('Синхронізовано ✅');
+    showToast(t('toastSynced'));
     // Запитуємо стан сервера після успішного підключення
     safeSendMessage({ action: 'request-server-state' });
   }
@@ -995,7 +1004,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === 'sync-failed-no-room') {
     if (activeVideo) {
       detachListeners();
-      showToast('⚠️ Помилка: Спочатку створіть або приєднайтеся до кімнати.');
+      showToast(t('toastNoRoom'));
     }
   }
 

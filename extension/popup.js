@@ -1,4 +1,19 @@
 const $ = (id) => document.getElementById(id);
+const t = (key, ...subs) => chrome.i18n.getMessage(key, subs) || key;
+
+// Static texts: data-i18n fills the text, data-i18n-title the tooltip.
+document.documentElement.lang = chrome.i18n.getUILanguage();
+for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
+
+/** Server errors arrive in English; show the known ones in the user's language. */
+const SERVER_ERRORS = {
+  'Room not found': 'errRoomNotFound',
+  'Only room owner can change settings': 'errNotOwner',
+  'No free room codes, try again later': 'errNoFreeRoomIds',
+  'Internal server error': 'errInternal',
+};
+const errorText = (message) => (SERVER_ERRORS[message] ? t(SERVER_ERRORS[message]) : message);
 
 document.getElementById('version').textContent = chrome.runtime.getManifest().version;
 
@@ -30,9 +45,13 @@ function updateUI() {
       'offerVideo',
       'roomVideo',
       'prefs',
+      'lastError',
     ],
     (data) => {
       renderPrefs(data.prefs);
+      // A server error from the last few seconds (e.g. a wrong room code).
+      const err = data.lastError && Date.now() - data.lastError.at < 10000 ? data.lastError : null;
+      if (err) $(data.roomId ? 'sync-tab-result' : 'join-result').textContent = errorText(err.message);
       const inRoom = Boolean(data.roomId);
       show($('screen-menu'), !inRoom);
       show($('screen-room'), inRoom);
@@ -48,12 +67,12 @@ function updateUI() {
       const status = $('connection-status');
       if (data.connected) {
         dot.className = 'dot ok';
-        status.textContent = ping ? `${ping} мс` : '';
-        dot.title = 'Сервер на звʼязку';
+        status.textContent = ping ? t('pingMs', String(ping)) : '';
+        dot.title = t('serverOk');
       } else {
         dot.className = `dot ${data.reconnecting ? 'warn' : 'off'}`;
-        status.textContent = data.reconnecting ? 'зʼєднання…' : 'офлайн';
-        dot.title = 'Немає звʼязку з сервером';
+        status.textContent = data.reconnecting ? t('reconnecting') : t('offline');
+        dot.title = t('serverOff');
       }
 
       // Video
@@ -62,13 +81,13 @@ function updateUI() {
       const videoText = $('video-status');
       if (data.videoAttached && data.suspended) {
         videoDot.className = 'dot warn';
-        videoText.textContent = 'Тут інше відео — синхрон на паузі';
+        videoText.textContent = t('statusOtherVideo');
       } else if (data.videoAttached) {
         videoDot.className = 'dot ok';
-        videoText.textContent = title ? `Синхронізовано · ${title}` : 'Синхронізовано';
+        videoText.textContent = title ? t('statusSyncedTitle', title) : t('statusSynced');
       } else {
         videoDot.className = 'dot';
-        videoText.textContent = title ? `Кімната дивиться: ${title}` : 'Відео не підключено';
+        videoText.textContent = title ? t('statusRoomWatching', title) : t('statusNoVideo');
       }
       videoText.title = videoText.textContent;
 
@@ -78,8 +97,8 @@ function updateUI() {
       }
 
       $('sync-tab-label').textContent = data.videoAttached
-        ? 'Перенести синхрон сюди'
-        : 'Синхронізувати цю вкладку';
+        ? t('moveSyncHere')
+        : t('syncThisTab');
       show($('btn-unsync-video'), Boolean(data.videoAttached));
 
       // Room settings: the owner only
@@ -110,11 +129,12 @@ $('join-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const code = $('room-code-input').value;
   if (!/^\d{3}$/.test(code)) {
-    $('join-result').textContent = 'Код — це 3 цифри';
+    $('join-result').textContent = t('codeError');
     $('room-code-input').focus();
     return;
   }
-  $('join-result').textContent = 'Входжу…';
+  $('join-result').textContent = t('joining');
+  chrome.storage.local.remove('lastError');
   chrome.runtime.sendMessage({ action: 'join-room', roomId: code });
 });
 
@@ -148,11 +168,11 @@ $('btn-sync-tab').addEventListener('click', async (e) => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab) return;
   button.disabled = true;
-  result.textContent = 'Шукаю відео…';
+  result.textContent = t('searching');
   chrome.runtime.sendMessage({ action: 'sync-tab-video', tabId: tab.id }, (res) => {
     button.disabled = false;
     result.textContent =
-      res && res.found ? '' : 'Відео не знайдено. Запусти його і спробуй ще раз.';
+      res && res.found ? '' : t('notFound');
   });
 });
 

@@ -1,3 +1,12 @@
+/** Text in the browser's language (_locales/uk or en). */
+function t(key, ...subs) {
+  try {
+    return chrome.i18n.getMessage(key, subs) || key;
+  } catch (err) {
+    return key; // the extension was reloaded under this page
+  }
+}
+
 importScripts('config.js'); // defines SERVER_URL
 
 /** Ping interval: keeps clock sync fresh and keeps a free Render instance awake. */
@@ -344,7 +353,8 @@ function handleServerMessage(data, resume) {
       break;
 
     case 'error':
-      alert('Разом: помилка: ' + data.message);
+      // Shown by the popup (a service worker has no alert()).
+      chrome.storage.local.set({ lastError: { message: data.message, at: Date.now() } });
       break;
 
     case 'room-meta-update':
@@ -497,7 +507,7 @@ function requestServerState() {
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
     id: 'sync-video-action',
-    title: '⚡ Синхронізувати це відео',
+    title: t('menuSyncVideo'),
     contexts: ['all'],
   });
 });
@@ -555,7 +565,7 @@ async function syncVideoInTab(tabId, clickedFrameId) {
   if (!roomId) {
     sendToFrame(tabId, 0, {
       action: 'toast',
-      text: '⚠️ Спочатку створіть кімнату або увійдіть у неї.',
+      text: t('toastNoRoom'),
     });
     return false;
   }
@@ -583,7 +593,7 @@ async function syncVideoInTab(tabId, clickedFrameId) {
   if (frameId === null) {
     sendToFrame(tabId, 0, {
       action: 'toast',
-      text: '⚠️ Не знайшов відео на сторінці. Запустіть відео і спробуйте ще раз.',
+      text: t('toastNoVideo'),
     });
     return false;
   }
@@ -828,8 +838,8 @@ async function onLocalVideo(sender, info, status, explicit) {
   sendToFrame(tabId, 0, {
     action: 'toast',
     text: explicit
-      ? '⏸ Змінити відео кімнати може лише хост: синхрон на паузі, поки тут не буде відео кімнати.'
-      : '⏸ Це інше відео, ніж у кімнаті: синхрон на паузі.',
+      ? t('toastHostOnly')
+      : t('toastOtherVideo'),
   });
 }
 
@@ -856,11 +866,11 @@ function onRoomVideoChanged({ joining }) {
       if (syncFrame) {
         sendToFrame(syncFrame.tabId, 0, {
           action: 'banner',
-          text: `Кімната дивиться: ${roomVideo.title || roomVideo.pageUrl}`,
+          text: t('bannerRoomWatching', roomVideo.title || roomVideo.pageUrl),
           buttons: [
-            { choice: 'here', label: 'Відкрити тут' },
-            { choice: 'new', label: 'У новій вкладці' },
-            { choice: 'later', label: 'Пізніше' },
+            { choice: 'here', label: t('btnOpenHere') },
+            { choice: 'new', label: t('btnNewTab') },
+            { choice: 'later', label: t('btnLater') },
           ],
         });
       }
@@ -938,7 +948,7 @@ async function openRoomVideo(video, replace) {
       pendingOpen = null;
       sendToFrame(tabId, 0, {
         action: 'toast',
-        text: '⚠️ Не вдалося знайти потрібне відео. Увімкніть його на сторінці — синхрон підхопиться сам.',
+        text: t('toastRoomVideoMissing'),
       });
     }
   }, PENDING_OPEN_MS);
@@ -1166,7 +1176,7 @@ async function onUserGroupChange(tabId, groupId) {
         pendingDetach.delete(tabId);
         if (!syncFrame || syncFrame.tabId !== tabId) return;
         detachVideo(tabId);
-        sendToFrame(tabId, 0, { action: 'toast', text: 'Синхронізацію вимкнено 🚫' });
+        sendToFrame(tabId, 0, { action: 'toast', text: t('toastSyncOff') });
         renderGroups();
       }, 500),
     );

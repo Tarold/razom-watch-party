@@ -1,0 +1,161 @@
+{
+  "appName": {
+    "message": "Razom"
+  },
+  "appDesc": {
+    "message": "Watch videos together with friends: play, pause, seek and episodes in sync on any website."
+  },
+  "cmdSync": {
+    "message": "Sync the video in this tab"
+  },
+  "menuSyncVideo": {
+    "message": "⚡ Sync this video"
+  },
+  "toastNoRoom": {
+    "message": "⚠️ Create or join a room first."
+  },
+  "toastNoVideo": {
+    "message": "⚠️ No video found on this page. Start the video and try again."
+  },
+  "toastHostOnly": {
+    "message": "⏸ Only the host can change the room’s video: sync is paused until the room’s video is here."
+  },
+  "toastOtherVideo": {
+    "message": "⏸ This is not the room’s video: sync is paused."
+  },
+  "bannerRoomWatching": {
+    "message": "The room is watching: $1"
+  },
+  "btnOpenHere": {
+    "message": "Open here"
+  },
+  "btnNewTab": {
+    "message": "In a new tab"
+  },
+  "btnLater": {
+    "message": "Later"
+  },
+  "toastRoomVideoMissing": {
+    "message": "⚠️ Couldn’t find the room’s video. Start it on the page and sync will pick it up."
+  },
+  "toastSyncOff": {
+    "message": "Sync turned off 🚫"
+  },
+  "toastDetached": {
+    "message": "Video is no longer synced 🚫"
+  },
+  "joinOverlay": {
+    "message": "▶ Click to join"
+  },
+  "toastVideoFound": {
+    "message": "Video found! Checking the room… ⏳"
+  },
+  "toastSynced": {
+    "message": "In sync ✅"
+  },
+  "createRoom": {
+    "message": "Create a room"
+  },
+  "joinByCode": {
+    "message": "Join with a code"
+  },
+  "join": {
+    "message": "Join"
+  },
+  "settings": {
+    "message": "Settings"
+  },
+  "copyCode": {
+    "message": "Copy the code"
+  },
+  "serverOk": {
+    "message": "Connected to the server"
+  },
+  "serverOff": {
+    "message": "No connection to the server"
+  },
+  "pingMs": {
+    "message": "$1 ms"
+  },
+  "reconnecting": {
+    "message": "connecting…"
+  },
+  "offline": {
+    "message": "offline"
+  },
+  "statusOtherVideo": {
+    "message": "Another video here — sync paused"
+  },
+  "statusSyncedTitle": {
+    "message": "In sync · $1"
+  },
+  "statusSynced": {
+    "message": "In sync"
+  },
+  "statusRoomWatching": {
+    "message": "Room is watching: $1"
+  },
+  "statusNoVideo": {
+    "message": "No video synced"
+  },
+  "syncThisTab": {
+    "message": "Sync this tab"
+  },
+  "moveSyncHere": {
+    "message": "Move sync to this tab"
+  },
+  "syncTabHint": {
+    "message": "Or press Alt+Shift+S, or drag the tab into the ▶ code group"
+  },
+  "democracy": {
+    "message": "Everyone controls"
+  },
+  "startDelay": {
+    "message": "Start delay, s"
+  },
+  "unsync": {
+    "message": "Unsync the video"
+  },
+  "leave": {
+    "message": "Leave the room"
+  },
+  "offerRoom": {
+    "message": "Room:"
+  },
+  "open": {
+    "message": "Open"
+  },
+  "codeError": {
+    "message": "The code is 3 digits"
+  },
+  "joining": {
+    "message": "Joining…"
+  },
+  "searching": {
+    "message": "Looking for the video…"
+  },
+  "notFound": {
+    "message": "No video found. Start it and try again."
+  },
+  "prefOpenOnJoin": {
+    "message": "Open the video on join"
+  },
+  "prefOpenOnChange": {
+    "message": "Open the next videos"
+  },
+  "prefReplaceTab": {
+    "message": "In the current tab"
+  },
+  "errRoomNotFound": {
+    "message": "Room not found"
+  },
+  "errNotOwner": {
+    "message": "Only the room owner can change settings"
+  },
+  "errNoFreeRoomIds": {
+    "message": "No free room codes, try again later"
+  },
+  "errInternal": {
+    "message": "Server error"
+  }
+}

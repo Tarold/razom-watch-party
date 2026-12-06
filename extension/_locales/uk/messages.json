@@ -1,0 +1,161 @@
+{
+  "appName": {
+    "message": "Разом"
+  },
+  "appDesc": {
+    "message": "Дивіться відео разом із друзями: play, пауза, перемотка і серії синхронно на будь-якому сайті."
+  },
+  "cmdSync": {
+    "message": "Синхронізувати відео на цій вкладці"
+  },
+  "menuSyncVideo": {
+    "message": "⚡ Синхронізувати це відео"
+  },
+  "toastNoRoom": {
+    "message": "⚠️ Спочатку створіть кімнату або увійдіть у неї."
+  },
+  "toastNoVideo": {
+    "message": "⚠️ Не знайшов відео на сторінці. Запустіть відео і спробуйте ще раз."
+  },
+  "toastHostOnly": {
+    "message": "⏸ Змінити відео кімнати може лише хост: синхрон на паузі, поки тут не буде відео кімнати."
+  },
+  "toastOtherVideo": {
+    "message": "⏸ Це інше відео, ніж у кімнаті: синхрон на паузі."
+  },
+  "bannerRoomWatching": {
+    "message": "Кімната дивиться: $1"
+  },
+  "btnOpenHere": {
+    "message": "Відкрити тут"
+  },
+  "btnNewTab": {
+    "message": "У новій вкладці"
+  },
+  "btnLater": {
+    "message": "Пізніше"
+  },
+  "toastRoomVideoMissing": {
+    "message": "⚠️ Не вдалося знайти потрібне відео. Увімкніть його на сторінці — синхрон підхопиться сам."
+  },
+  "toastSyncOff": {
+    "message": "Синхронізацію вимкнено 🚫"
+  },
+  "toastDetached": {
+    "message": "Відео відключено від синхронізації 🚫"
+  },
+  "joinOverlay": {
+    "message": "▶ Натисни, щоб приєднатися"
+  },
+  "toastVideoFound": {
+    "message": "Відео знайдено! Перевірка стану кімнати... ⏳"
+  },
+  "toastSynced": {
+    "message": "Синхронізовано ✅"
+  },
+  "createRoom": {
+    "message": "Створити кімнату"
+  },
+  "joinByCode": {
+    "message": "Увійти за кодом"
+  },
+  "join": {
+    "message": "Увійти"
+  },
+  "settings": {
+    "message": "Налаштування"
+  },
+  "copyCode": {
+    "message": "Скопіювати код"
+  },
+  "serverOk": {
+    "message": "Сервер на звʼязку"
+  },
+  "serverOff": {
+    "message": "Немає звʼязку з сервером"
+  },
+  "pingMs": {
+    "message": "$1 мс"
+  },
+  "reconnecting": {
+    "message": "зʼєднання…"
+  },
+  "offline": {
+    "message": "офлайн"
+  },
+  "statusOtherVideo": {
+    "message": "Тут інше відео — синхрон на паузі"
+  },
+  "statusSyncedTitle": {
+    "message": "Синхронізовано · $1"
+  },
+  "statusSynced": {
+    "message": "Синхронізовано"
+  },
+  "statusRoomWatching": {
+    "message": "Кімната дивиться: $1"
+  },
+  "statusNoVideo": {
+    "message": "Відео не підключено"
+  },
+  "syncThisTab": {
+    "message": "Синхронізувати цю вкладку"
+  },
+  "moveSyncHere": {
+    "message": "Перенести синхрон сюди"
+  },
+  "syncTabHint": {
+    "message": "Або Alt+Shift+S, або перетягни вкладку в групу ▶ код"
+  },
+  "democracy": {
+    "message": "Всі керують"
+  },
+  "startDelay": {
+    "message": "Старт через, с"
+  },
+  "unsync": {
+    "message": "Відключити відео"
+  },
+  "leave": {
+    "message": "Вийти з кімнати"
+  },
+  "offerRoom": {
+    "message": "Кімната:"
+  },
+  "open": {
+    "message": "Відкрити"
+  },
+  "codeError": {
+    "message": "Код — це 3 цифри"
+  },
+  "joining": {
+    "message": "Входжу…"
+  },
+  "searching": {
+    "message": "Шукаю відео…"
+  },
+  "notFound": {
+    "message": "Відео не знайдено. Запусти його і спробуй ще раз."
+  },
+  "prefOpenOnJoin": {
+    "message": "Відкривати відео при вході"
+  },
+  "prefOpenOnChange": {
+    "message": "Відкривати наступні відео"
+  },
+  "prefReplaceTab": {
+    "message": "У поточній вкладці"
+  },
+  "errRoomNotFound": {
+    "message": "Кімнату не знайдено"
+  },
+  "errNotOwner": {
+    "message": "Налаштування змінює лише власник кімнати"
+  },
+  "errNoFreeRoomIds": {
+    "message": "Немає вільних кодів, спробуй пізніше"
+  },
+  "errInternal": {
+    "message": "Помилка сервера"
+  }
+}
