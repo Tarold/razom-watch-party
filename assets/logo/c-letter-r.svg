@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Разом: the letter Р whose bowl is a play button -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#19c3a0"/>
+      <stop offset="1" stop-color="#1468d8"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#g)"/>
+  <rect x="140" y="104" width="64" height="304" rx="32" fill="#fff"/>
+  <path d="M204 122 L204 290 L352 206 Z" fill="#fff" stroke="#fff" stroke-width="36" stroke-linejoin="round"/>
+</svg>

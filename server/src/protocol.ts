@@ -1,5 +1,5 @@
 /**
- * WebSocket protocol shared with the Chrome extension (videoSyncExtention/service_worker.js).
+ * WebSocket protocol shared with the Chrome extension (extension/service_worker.js).
  * Message names and shapes must stay backwards compatible with the published extension.
  */
 import { z } from 'zod';

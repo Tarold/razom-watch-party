@@ -344,7 +344,7 @@ function handleServerMessage(data, resume) {
       break;
 
     case 'error':
-      alert('SyncPlayer Error: ' + data.message);
+      alert('Разом: помилка: ' + data.message);
       break;
 
     case 'room-meta-update':
@@ -529,7 +529,7 @@ async function frameWithBiggestVideo(tabId) {
   try {
     results = await chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
-      func: () => (window.__syncPlayerMeasure ? window.__syncPlayerMeasure() : 0),
+      func: () => (window.__razomMeasure ? window.__razomMeasure() : 0),
     });
   } catch (err) {
     return null;
@@ -571,7 +571,7 @@ async function syncVideoInTab(tabId, clickedFrameId) {
     const clickedHasVideo = await chrome.scripting
       .executeScript({
         target: { tabId, frameIds: [clickedFrameId] },
-        func: () => (window.__syncPlayerMeasure ? window.__syncPlayerMeasure() : 0),
+        func: () => (window.__razomMeasure ? window.__razomMeasure() : 0),
       })
       .then((r) => r[0] && r[0].result > 0)
       .catch(() => false);
@@ -649,7 +649,7 @@ chrome.storage.local.get(
   },
 );
 
-/** Same rule as the server (videoSyncServer/src/domain/room.ts). */
+/** Same rule as the server (server/src/domain/room.ts). */
 function sameVideo(a, b) {
   if (!a || !b) return false;
   // One player page per episode: different players are different videos.

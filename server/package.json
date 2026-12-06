@@ -1,8 +1,8 @@
 {
-  "name": "video-sync-server",
+  "name": "razom-server",
   "version": "1.0.0",
   "private": true,
-  "description": "WebSocket server for SyncPlayer: rooms, permissions and playback state, persisted in PostgreSQL",
+  "description": "WebSocket server for Разом (Razom): rooms, permissions and playback state, persisted in PostgreSQL",
   "type": "module",
   "engines": {
     "node": ">=22"

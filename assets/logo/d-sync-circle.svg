@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Разом: play inside two arrows chasing each other (in sync) -->
+  <rect width="512" height="512" rx="112" fill="#1e8e3e"/>
+  <g fill="none" stroke="#fff" stroke-width="30" stroke-linecap="round">
+    <path d="M256 108 A148 148 0 0 1 396 214"/>
+    <path d="M256 404 A148 148 0 0 1 116 298"/>
+  </g>
+  <g fill="#fff">
+    <path d="M362 206 L430 206 L396 262 Z"/>
+    <path d="M82 306 L150 306 L116 250 Z"/>
+  </g>
+  <path d="M222 192 L222 320 L322 256 Z" fill="#fff" stroke="#fff" stroke-width="24" stroke-linejoin="round"/>
+</svg>

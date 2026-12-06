@@ -1,4 +1,5 @@
-# Render Blueprint: free WebSocket server for SyncPlayer.
+# Render Blueprint: free WebSocket server for Разом (Razom).
+# The service keeps its first name, so its address (syncplayer-….onrender.com) stays.
 # Render dashboard → New → Blueprint → pick this repository and the `render` branch.
 services:
   - type: web
@@ -7,7 +8,7 @@ services:
     plan: free
     region: frankfurt # closest to Europe; Render passes PORT (10000), which the server reads
     branch: render
-    rootDir: videoSyncServer
+    rootDir: server
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     autoDeploy: true

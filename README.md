@@ -1,4 +1,4 @@
-# SyncPlayer: watch videos together
+# Разом (Razom): watch videos together
 
 A Chrome extension and a small WebSocket server that keep video playback in sync between friends on **any website with an HTML5 `<video>`**, including videos embedded in iframes. Create a room, share its three-digit code, right-click a video and choose **⚡ Синхронізувати це відео** (_Sync this video_). From then on, play, pause and seek are mirrored for everyone in the room.
 
@@ -29,7 +29,7 @@ The extension is built on Manifest V3. The server is a TypeScript service on Nod
 ## How it works
 
 ```text
- Tab (content.js)              Extension (service_worker.js)          Server (videoSyncServer/src)
+ Tab (content.js)              Extension (service_worker.js)          Server (server/src)
  ─────────────────             ─────────────────────────────          ─────────────────
  <video> play/pause/seek ──►   update-status ──────────────►  video-update ──► room state
                                                                                 │
@@ -41,15 +41,15 @@ The extension is built on Manifest V3. The server is a TypeScript service on Nod
 
 | Path                                   | Responsibility                                                                                          |
 | :------------------------------------- | :------------------------------------------------------------------------------------------------------ |
-| `videoSyncExtention/manifest.json`     | MV3 manifest: context menu, storage, scripting, content script for all frames                           |
-| `videoSyncExtention/service_worker.js` | WebSocket client, room lifecycle, message routing between popup, tabs and server                        |
-| `videoSyncExtention/content.js`        | Video attachment, player event capture, applying remote state, toasts                                   |
-| `videoSyncExtention/popup.*`           | Create or join a room, room info and settings                                                           |
-| `videoSyncServer/src/protocol.ts`      | Zod schemas for incoming messages and types for outgoing ones                                           |
-| `videoSyncServer/src/domain/`          | Room rules (permissions, ownership transfer, playback updates) and `RoomService`, which owns live rooms |
-| `videoSyncServer/src/persistence/`     | `RoomStore` interface with PostgreSQL and in-memory implementations                                     |
-| `videoSyncServer/src/ws/server.ts`     | WebSocket and HTTP layer: validation, per-socket ordering, heartbeat, `GET /health`                     |
-| `videoSyncServer/migrations/`          | SQL migrations, applied on startup                                                                      |
+| `extension/manifest.json`     | MV3 manifest: context menu, storage, scripting, content script for all frames                           |
+| `extension/service_worker.js` | WebSocket client, room lifecycle, message routing between popup, tabs and server                        |
+| `extension/content.js`        | Video attachment, player event capture, applying remote state, toasts                                   |
+| `extension/popup.*`           | Create or join a room, room info and settings                                                           |
+| `server/src/protocol.ts`      | Zod schemas for incoming messages and types for outgoing ones                                           |
+| `server/src/domain/`          | Room rules (permissions, ownership transfer, playback updates) and `RoomService`, which owns live rooms |
+| `server/src/persistence/`     | `RoomStore` interface with PostgreSQL and in-memory implementations                                     |
+| `server/src/ws/server.ts`     | WebSocket and HTTP layer: validation, per-socket ordering, heartbeat, `GET /health`                     |
+| `server/migrations/`          | SQL migrations, applied on startup                                                                      |
 
 ### Server design
 
@@ -65,14 +65,14 @@ The extension is built on Manifest V3. The server is a TypeScript service on Nod
 **1. Start the server.** With Docker, this starts PostgreSQL and the server:
 
 ```bash
-cd videoSyncServer
+cd server
 docker compose up --build        # ws://localhost:3000, health check at http://localhost:3000/health
 ```
 
 Or run it with Node.js 22:
 
 ```bash
-cd videoSyncServer
+cd server
 npm install
 docker compose up -d postgres --wait   # or point DATABASE_URL at your own PostgreSQL
 cp .env.example .env                   # `npm run dev` loads it; production reads real env vars
@@ -93,25 +93,25 @@ Without `DATABASE_URL` the server still runs, but keeps rooms in memory only.
 **2. Load the extension:**
 
 1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select the `videoSyncExtention` folder.
+2. Click **Load unpacked** and select the `extension` folder.
 
 **3. Try it.** Open the popup and create a room. In a second browser profile, join it with the code. Then right-click a video in each profile and choose **⚡ Синхронізувати це відео**.
 
-The extension connects to `SERVER_URL` in `videoSyncExtention/config.js` (`ws://localhost:3000`). To sync across machines, deploy the server (see below) and package the extension with its address.
+The extension connects to `SERVER_URL` in `extension/config.js` (`ws://localhost:3000`). To sync across machines, deploy the server (see below) and package the extension with its address.
 
 ## Deploying for free on Render
 
 The server needs no database for a group of friends: rooms live in memory, and if the instance restarts, each extension reconnects and recreates its room (same code, owner, settings and playback position).
 
 1. Push this branch to GitHub. On [render.com](https://render.com) (no card needed): **New → Blueprint**, pick the repository and the `render` branch. [`render.yaml`](render.yaml) creates a free Docker web service in Frankfurt with a health check on `/health`.
-2. Once it is live, note its address, e.g. `https://syncplayer.onrender.com`.
+2. Once it is live, note its address, e.g. `https://razom.onrender.com`.
 3. Package the extension with that address (as `wss://`):
 
    ```bash
-   scripts/build-extension.sh wss://syncplayer.onrender.com
+   scripts/build-extension.sh wss://razom.onrender.com
    ```
 
-   This writes `dist/syncplayer.zip`. Friends unzip it and load the `syncplayer` folder via **Load unpacked**.
+   This writes `dist/razom.zip`. Friends unzip it and load the `razom` folder via **Load unpacked**.
 
 Free-plan behaviour: the instance sleeps after 15 minutes without traffic and takes about a minute to wake. While anyone is in a room, the extension pings every 20 s, so it never sleeps mid-film; the first connection after a pause shows _reconnecting…_ until the server is up.
 
@@ -127,7 +127,7 @@ Measured with two Chrome instances against the Docker image: late join, pause, s
 
 ## Development
 
-All commands run from `videoSyncServer/`:
+All commands run from `server/`:
 
 ```bash
 npm run lint              # ESLint (typescript-eslint strict, type-aware) + Prettier

@@ -2,8 +2,8 @@
 (() => {
 // After the extension is reloaded, a copy left on the page is orphaned (no chrome.runtime):
 // then a fresh one must take over.
-if (window.__syncPlayerAlive && window.__syncPlayerAlive()) return;
-window.__syncPlayerAlive = () => Boolean(chrome.runtime && chrome.runtime.id);
+if (window.__razomAlive && window.__razomAlive()) return;
+window.__razomAlive = () => Boolean(chrome.runtime && chrome.runtime.id);
 
 let activeVideo = null;
 let isRemoteUpdate = false;
@@ -155,7 +155,7 @@ function safeSendMessage(message) {
   try {
     chrome.runtime.sendMessage(message).catch((err) => {
       if (err.message.includes('Extension context invalidated')) return;
-      console.error('SyncPlayer Send Error:', err);
+      console.error('Razom send error:', err);
     });
   } catch (e) {
     console.log('Context lost.');
@@ -260,7 +260,7 @@ function videoAtPoint(x, y) {
 }
 
 // Lets the service worker compare frames and pick the one with the main video.
-window.__syncPlayerMeasure = () => {
+window.__razomMeasure = () => {
   const video = biggestVideo();
   return video ? videoArea(video) : 0;
 };
@@ -542,9 +542,9 @@ function ensureFrame(frameUrl) {
 }
 
 function showBanner(text, buttons) {
-  document.getElementById('syncplayer-banner')?.remove();
+  document.getElementById('razom-banner')?.remove();
   const bar = document.createElement('div');
-  bar.id = 'syncplayer-banner';
+  bar.id = 'razom-banner';
   bar.style.cssText = `
     position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 2147483647;
     background: #202124; color: #fff; padding: 12px 16px; border-radius: 8px;
@@ -573,9 +573,9 @@ function showBanner(text, buttons) {
  * waits for a click on its preview). One click on this overlay starts it and joins the room.
  */
 function showJoinOverlay(video) {
-  if (document.getElementById('syncplayer-join')) return;
+  if (document.getElementById('razom-join')) return;
   const overlay = document.createElement('div');
-  overlay.id = 'syncplayer-join';
+  overlay.id = 'razom-join';
   overlay.style.cssText = `
     position: fixed; inset: 0; z-index: 2147483647; background: rgba(0,0,0,.55);
     display: flex; align-items: center; justify-content: center; cursor: pointer;`;
@@ -734,7 +734,7 @@ function showCountdown(video, at) {
   hideCountdown();
   const total = Math.max(1, at - serverNow());
   const el = document.createElement('div');
-  el.id = 'syncplayer-countdown';
+  el.id = 'razom-countdown';
   el.style.cssText = `
     position: fixed; z-index: 2147483647; pointer-events: none;
     display: flex; align-items: center; justify-content: center;`;

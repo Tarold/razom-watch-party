@@ -3,9 +3,9 @@ name: Server CI
 on:
   push:
     branches: [master]
-    paths: ['videoSyncServer/**', '.github/workflows/server.yml']
+    paths: ['server/**', '.github/workflows/server.yml']
   pull_request:
-    paths: ['videoSyncServer/**', '.github/workflows/server.yml']
+    paths: ['server/**', '.github/workflows/server.yml']
   workflow_dispatch:
 
 concurrency:
@@ -14,7 +14,7 @@ concurrency:
 
 defaults:
   run:
-    working-directory: videoSyncServer
+    working-directory: server
 
 jobs:
   check:
@@ -41,7 +41,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: videoSyncServer/package-lock.json
+          cache-dependency-path: server/package-lock.json
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
@@ -59,7 +59,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: videoSyncServer/package-lock.json
+          cache-dependency-path: server/package-lock.json
       - run: npm ci
       - name: Start server and PostgreSQL
         run: docker compose up --build --detach --wait

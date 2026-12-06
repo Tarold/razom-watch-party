@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Разом: two play buttons, one a step behind the other, catching up -->
+  <rect width="512" height="512" rx="112" fill="#16182e"/>
+  <path d="M150 146 L150 366 L330 256 Z" fill="#ff6b5b" stroke="#ff6b5b" stroke-width="36" stroke-linejoin="round"/>
+  <path d="M210 146 L210 366 L390 256 Z" fill="#2ee6a6" stroke="#16182e" stroke-width="64" stroke-linejoin="round"/>
+  <path d="M210 146 L210 366 L390 256 Z" fill="#2ee6a6" stroke="#2ee6a6" stroke-width="36" stroke-linejoin="round"/>
+</svg>
