@@ -63,6 +63,10 @@ function updateUI() {
           adminPanel.classList.add('hidden');
         }
 
+        document.getElementById('btn-sync-tab').textContent = data.videoAttached
+          ? '🔄 Синхронізувати інше відео'
+          : '🎬 Синхронізувати відео на цій вкладці';
+
         const btnUnsync = document.getElementById('btn-unsync-video');
         if (data.videoAttached) {
           btnUnsync.classList.remove('hidden');
@@ -117,12 +121,15 @@ document.getElementById('chk-democracy').addEventListener('change', (e) => {
   });
 });
 
-document.getElementById('btn-sync-tab').addEventListener('click', async () => {
+document.getElementById('btn-sync-tab').addEventListener('click', async (e) => {
+  const button = e.currentTarget;
   const resultEl = document.getElementById('sync-tab-result');
-  resultEl.textContent = 'Шукаю відео… ⏳';
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab) return;
+  button.disabled = true;
+  resultEl.textContent = 'Шукаю відео… ⏳';
   chrome.runtime.sendMessage({ action: 'sync-tab-video', tabId: tab.id }, (res) => {
+    button.disabled = false;
     resultEl.textContent =
       res && res.found
         ? 'Відео підключено ✅'

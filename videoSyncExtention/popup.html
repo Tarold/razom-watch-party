@@ -39,6 +39,27 @@
       .btn:hover {
         opacity: 0.9;
       }
+      input[type='checkbox'] {
+        width: auto;
+        margin: 0;
+      }
+      .btn-sync {
+        background: #1e8e3e;
+        color: white;
+        font-size: 15px;
+        padding: 14px 10px;
+        margin-top: 12px;
+      }
+      .btn-sync:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      .hint {
+        font-size: 12px;
+        text-align: center;
+        color: #9aa0a6;
+        min-height: 16px;
+      }
       .hidden {
         display: none;
       }
@@ -137,6 +158,13 @@
         </p>
       </div>
 
+      <button id="btn-sync-tab" class="btn btn-sync">
+        🎬 Синхронізувати відео на цій вкладці
+      </button>
+      <div id="sync-tab-result" class="hint">
+        або Alt+Shift+S на сторінці з відео
+      </div>
+
       <div
         id="admin-controls"
         class="hidden"
@@ -153,10 +181,6 @@
           <input type="checkbox" id="chk-democracy" /> Демократія (всі керують)
         </label>
       </div>
-      <button id="btn-sync-tab" class="btn btn-primary" style="margin-top: 15px">
-        🎬 Синхронізувати відео на цій вкладці
-      </button>
-      <div id="sync-tab-result" style="font-size: 12px; text-align: center">або Alt+Shift+S на сторінці з відео</div>
       <button
         id="btn-unsync-video"
         class="btn btn-secondary hidden"
