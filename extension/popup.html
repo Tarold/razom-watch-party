@@ -1,259 +1,314 @@
 <!DOCTYPE html>
-<html>
+<html lang="uk">
   <head>
     <meta charset="UTF-8" />
     <title>Разом</title>
     <style>
+      /* Palette "Кіно": near-black, one red accent, warm white text. */
+      :root {
+        --bg: #111114;
+        --panel: #1d1d22;
+        --panel2: #26262c;
+        --line: #2a2a30;
+        --accent: #e63946;
+        --soft: #ff8e8e;
+        --text: #f4f1ec;
+        --muted: #8a8a93;
+        --ok: #3ddc84;
+        --warn: #e8a33d;
+      }
+      * {
+        box-sizing: border-box;
+      }
       body {
-        width: 300px;
-        font-family: 'Segoe UI', sans-serif;
-        padding: 15px;
-        background: #202124;
-        color: white;
-      }
-      h1 {
-        font-size: 18px;
-        margin-top: 0;
-        text-align: center;
-        color: #8ab4f8;
-      }
-      .btn {
-        display: block;
-        width: 100%;
-        padding: 10px;
-        margin: 10px 0;
-        border: none;
-        border-radius: 5px;
-        cursor: pointer;
-        font-weight: bold;
-        transition: 0.2s;
-      }
-      .btn-primary {
-        background: #8ab4f8;
-        color: #202124;
-      }
-      .btn-secondary {
-        background: #3c4043;
-        color: #e8eaed;
-      }
-      .btn:hover {
-        opacity: 0.9;
-      }
-      input[type='checkbox'] {
-        width: auto;
+        width: 280px;
         margin: 0;
-      }
-      .btn-sync {
-        background: #1e8e3e;
-        color: white;
-        font-size: 15px;
-        padding: 14px 10px;
-        margin-top: 12px;
-      }
-      .btn-sync:disabled {
-        opacity: 0.6;
-        cursor: wait;
-      }
-      .prefs {
-        margin-top: 12px;
-        border-top: 1px solid #5f6368;
-        padding-top: 8px;
-        font-size: 12px;
-      }
-      .prefs summary {
-        cursor: pointer;
-        color: #8ab4f8;
-      }
-      .prefs label {
-        display: flex;
-        gap: 6px;
-        align-items: center;
-        margin: 6px 0;
-      }
-      .offer {
-        margin-top: 12px;
-        padding: 10px;
-        border-radius: 8px;
-        background: #303134;
-        text-align: center;
-        font-size: 13px;
-      }
-      .hint {
-        font-size: 12px;
-        text-align: center;
-        color: #9aa0a6;
-        min-height: 16px;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px Inter, 'Segoe UI', Roboto, sans-serif;
       }
       .hidden {
+        display: none !important;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        min-height: 38px;
+        padding: 8px 12px;
+        border: 0;
+        border-bottom: 1px solid var(--line);
+        background: none;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+      }
+      button.row {
+        cursor: pointer;
+      }
+      button.row:hover,
+      label.row:hover {
+        background: var(--panel);
+      }
+      button.row:disabled {
+        cursor: wait;
+        opacity: 0.6;
+      }
+      .head {
+        background: var(--panel);
+      }
+      .logo {
+        width: 18px;
+        height: 18px;
+        flex: none;
+      }
+      .ic {
+        width: 16px;
+        flex: none;
+        text-align: center;
+        color: var(--muted);
+      }
+      .grow {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .small {
+        font-size: 11px;
+      }
+      .act {
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        flex: none;
+        border-radius: 50%;
+        background: var(--muted);
+      }
+      .dot.ok {
+        background: var(--ok);
+      }
+      .dot.warn {
+        background: var(--warn);
+      }
+      .dot.off {
+        background: var(--accent);
+      }
+      .code {
+        font: 800 17px ui-monospace, monospace;
+        letter-spacing: 2px;
+        color: var(--soft);
+      }
+      .icon-btn {
+        border: 0;
+        background: none;
+        color: var(--muted);
+        font: inherit;
+        cursor: pointer;
+        padding: 2px 4px;
+        border-radius: 4px;
+      }
+      .icon-btn:hover {
+        color: var(--text);
+        background: var(--panel2);
+      }
+      .note {
+        padding: 6px 12px 8px 38px;
+        border-bottom: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .note:empty {
         display: none;
       }
-      input {
-        width: 100%;
-        padding: 10px;
-        box-sizing: border-box;
-        margin-bottom: 10px;
-        background: #3c4043;
-        border: 1px solid #5f6368;
-        color: white;
-        border-radius: 5px;
+      .code-input {
+        width: 62px;
+        padding: 4px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--panel2);
+        color: var(--text);
+        font: 700 14px ui-monospace, monospace;
+        letter-spacing: 3px;
         text-align: center;
-        font-size: 18px;
-        letter-spacing: 5px;
       }
-      .room-info {
-        text-align: center;
-        padding: 20px;
-        background: #303134;
+      .code-input:focus {
+        outline: 1px solid var(--accent);
+      }
+      .send {
+        border: 0;
+        border-radius: 6px;
+        padding: 5px 10px;
+        background: var(--accent);
+        color: #fff;
+        font: 700 13px inherit;
+        cursor: pointer;
+      }
+      /* Switch made from a checkbox */
+      .switch {
+        appearance: none;
+        position: relative;
+        width: 28px;
+        height: 16px;
+        margin: 0;
+        flex: none;
         border-radius: 8px;
+        background: var(--panel2);
+        cursor: pointer;
       }
-      .room-emoji {
-        font-size: 40px;
-        margin: 10px 0;
+      .switch::after {
+        content: '';
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #fff;
+        transition: left 0.15s;
       }
-      .status-badge {
-        display: inline-block;
-        padding: 4px 8px;
+      .switch:checked {
+        background: var(--accent);
+      }
+      .switch:checked::after {
+        left: 14px;
+      }
+      .seg {
+        display: flex;
+        padding: 2px;
+        border-radius: 6px;
+        background: var(--panel2);
+      }
+      .seg button {
+        border: 0;
         border-radius: 4px;
+        padding: 2px 6px;
+        background: none;
+        color: var(--muted);
+        font: 11px inherit;
+        cursor: pointer;
+      }
+      .seg button.on {
+        background: var(--accent);
+        color: #fff;
+      }
+      .prefs > summary {
+        list-style: none;
+      }
+      .prefs > summary::-webkit-details-marker {
+        display: none;
+      }
+      .prefs[open] .chev {
+        transform: rotate(90deg);
+      }
+      .prefs label.row {
         font-size: 12px;
-        margin: 2px;
+        padding-left: 38px;
+        cursor: pointer;
       }
-      .status-connected {
-        background: #1e8e3e;
-      }
-      .status-waiting {
-        background: #f29900;
-      }
-      .status-disconnected {
-        background: #d93025;
-      }
-      .code-display {
-        font-size: 24px;
-        font-family: monospace;
-        font-weight: bold;
-        color: #fdd663;
-        margin: 10px 0;
+      .last {
+        border-bottom: 0;
       }
     </style>
   </head>
   <body>
-    <h1>Разом 2.8</h1>
+    <svg width="0" height="0" style="position: absolute">
+      <symbol id="R" viewBox="0 0 512 512">
+        <rect width="512" height="512" rx="112" fill="#111114" />
+        <g fill="#e63946" stroke="#e63946" stroke-linecap="round" stroke-linejoin="round" transform="translate(4 -8)">
+          <rect x="148" y="104" width="64" height="320" rx="32" stroke="none" />
+          <path d="M180 136 H268 A80 80 0 0 1 268 296 H180" fill="none" stroke-width="64" />
+          <path d="M256 300 L356 408" fill="none" stroke-width="64" />
+        </g>
+      </symbol>
+    </svg>
 
+    <!-- Not in a room -->
     <div id="screen-menu">
-      <button id="btn-create" class="btn btn-primary">
-        ➕ Створити кімнату
+      <div class="row head">
+        <svg class="logo"><use href="#R" /></svg>
+        <b class="grow">Разом</b>
+        <span class="muted small" id="version"></span>
+      </div>
+      <button id="btn-create" class="row">
+        <span class="ic">＋</span><span class="grow act">Створити кімнату</span>
       </button>
-      <button id="btn-join-menu" class="btn btn-secondary">
-        🚪 Увійти в кімнату
-      </button>
-      <p style="text-align: center; font-size: 12px; margin-top: 15px">
-        <br />Увійдіть у кімнату, потім натисніть «Синхронізувати відео» тут, Alt+Shift+S або правою кнопкою на відео.
-      </p>
+      <form id="join-form" class="row">
+        <span class="ic">→</span>
+        <span class="grow">Увійти за кодом</span>
+        <input id="room-code-input" class="code-input" inputmode="numeric" maxlength="3" placeholder="000" autocomplete="off" />
+        <button id="btn-join-action" class="send" type="submit" title="Увійти">➤</button>
+      </form>
+      <div id="join-result" class="note"></div>
     </div>
 
-    <div id="screen-join" class="hidden">
-      <p style="text-align: center">Введіть 3 цифри:</p>
-      <input type="text" id="room-code-input" maxlength="3" placeholder="000" />
-      <button id="btn-join-action" class="btn btn-primary">Увійти</button>
-      <button id="btn-back" class="btn btn-secondary">Назад</button>
-    </div>
-
+    <!-- In a room -->
     <div id="screen-room" class="hidden">
-      <div class="room-info">
-        <div>
-          Кімната <span id="display-room-id" class="code-display">---</span>
-        </div>
-        <div id="display-room-emoji" class="room-emoji">Loading...</div>
-
-        <div
-          style="
-            display: flex;
-            flex-wrap: wrap;
-            justify-content: center;
-            margin-top: 10px;
-          "
-        >
-          <div id="connection-status" class="status-badge status-disconnected">
-            Server: Off
-          </div>
-          <div id="video-status" class="status-badge status-disconnected">
-            Video: None ❌
-          </div>
-        </div>
-
-        <p style="font-size: 12px; color: #9aa0a6; margin-top: 15px">
-          Поділись кодом з друзями
-        </p>
+      <div class="row head">
+        <svg class="logo"><use href="#R" /></svg>
+        <span id="display-room-id" class="code">---</span>
+        <button id="btn-copy" class="icon-btn" title="Скопіювати код">⧉</button>
+        <span id="display-room-emoji" class="grow muted"></span>
+        <span id="connection-status" class="muted small" title=""></span>
+        <span id="connection-dot" class="dot"></span>
       </div>
-
-      <div id="offer" class="offer hidden">
-        Кімната дивиться:<br /><b id="offer-title"></b>
-        <button id="btn-open-room-video" class="btn btn-primary">
-          ▶ Відкрити і синхронізувати
-        </button>
+      <div class="row">
+        <span id="video-dot" class="dot"></span>
+        <span id="video-status" class="grow">Відео не підключено</span>
       </div>
-
-      <button id="btn-sync-tab" class="btn btn-sync">
-        🎬 Синхронізувати відео на цій вкладці
+      <div id="offer" class="row hidden">
+        <span class="ic">▶</span>
+        <span class="grow">Кімната: <b id="offer-title"></b></span>
+        <button id="btn-open-room-video" class="send">Відкрити</button>
+      </div>
+      <button id="btn-sync-tab" class="row" title="Або Alt+Shift+S, або перетягни вкладку в групу ▶ код">
+        <span class="ic">⟳</span>
+        <span id="sync-tab-label" class="grow act">Синхронізувати цю вкладку</span>
       </button>
-      <div id="sync-tab-result" class="hint">
-        або Alt+Shift+S, або перетягніть вкладку в групу «▶ код»
-      </div>
-
-      <div
-        id="admin-controls"
-        class="hidden"
-        style="
-          margin-top: 10px;
-          border-top: 1px solid #5f6368;
-          padding-top: 10px;
-        "
-      >
-        <p style="margin: 5px 0; font-size: 12px">👑 Адмін панель</p>
-        <label
-          style="font-size: 12px; display: flex; align-items: center; gap: 5px"
-        >
-          <input type="checkbox" id="chk-democracy" /> Демократія (всі керують)
+      <div id="sync-tab-result" class="note"></div>
+      <div id="admin-controls" class="hidden">
+        <label class="row">
+          <span class="ic">👑</span>
+          <span class="grow">Всі керують</span>
+          <input type="checkbox" id="chk-democracy" class="switch" />
         </label>
-        <label
-          style="font-size: 12px; display: flex; align-items: center; gap: 5px; margin-top: 6px"
-        >
-          Затримка старту
-          <select id="sel-start-delay" style="background: #3c4043; color: #fff; border: 1px solid #5f6368; border-radius: 4px">
-            <option value="0">вимк</option>
-            <option value="1000">1 с</option>
-            <option value="1500">1.5 с</option>
-            <option value="2000">2 с</option>
-            <option value="3000">3 с</option>
-          </select>
-        </label>
+        <div class="row">
+          <span class="ic">⏱</span>
+          <span class="grow">Старт через, с</span>
+          <span class="seg" id="seg-start-delay">
+            <button data-ms="0">0</button>
+            <button data-ms="1000">1</button>
+            <button data-ms="1500">1.5</button>
+            <button data-ms="2000">2</button>
+            <button data-ms="3000">3</button>
+          </span>
+        </div>
       </div>
-      <button
-        id="btn-unsync-video"
-        class="btn btn-secondary hidden"
-        style="margin-top: 15px"
-      >
-        Прибрати синхронізацію відео
-      </button>
-      <button id="btn-leave" class="btn btn-secondary" style="margin-top: 15px">
-        Вийти
+      <button id="btn-unsync-video" class="row hidden">
+        <span class="ic">⊘</span><span class="grow">Відключити відео</span>
       </button>
     </div>
 
+    <!-- Always -->
     <details class="prefs" id="prefs">
-      <summary>⚙️ Налаштування</summary>
-      <label
-        ><input type="checkbox" id="pref-open-on-join" /> При вході в кімнату
-        відкривати її відео</label
-      >
-      <label
-        ><input type="checkbox" id="pref-open-on-change" /> Коли кімната
-        переходить на інше відео, відкривати його</label
-      >
-      <label
-        ><input type="checkbox" id="pref-replace-tab" /> Відкривати в поточній
-        вкладці (інакше в новій)</label
-      >
+      <summary class="row">
+        <span class="ic">⚙</span><span class="grow">Налаштування</span><span class="muted chev">›</span>
+      </summary>
+      <label class="row"><span class="grow">Відкривати відео кімнати, коли входжу</span><input type="checkbox" id="pref-open-on-join" class="switch" /></label>
+      <label class="row"><span class="grow">Відкривати нове відео кімнати</span><input type="checkbox" id="pref-open-on-change" class="switch" /></label>
+      <label class="row"><span class="grow">У поточній вкладці (інакше в новій)</span><input type="checkbox" id="pref-replace-tab" class="switch" /></label>
     </details>
+    <button id="btn-leave" class="row last hidden">
+      <span class="ic">⏻</span><span class="grow muted">Вийти з кімнати</span>
+    </button>
 
     <script src="popup.js"></script>
   </body>

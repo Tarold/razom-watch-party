@@ -162,36 +162,56 @@ function safeSendMessage(message) {
   }
 }
 
+// --- Look: palette "Кіно" (see popup.html) ---
+const UI = {
+  bg: 'rgba(17,17,20,.88)',
+  text: '#f4f1ec',
+  accent: '#e63946',
+  soft: '#ff8e8e',
+  ok: '#3ddc84',
+  warn: '#e8a33d',
+  font: '12px Inter, "Segoe UI", Roboto, sans-serif',
+};
+
+/** Where our overlays go: in fullscreen only the fullscreen element is drawn. */
+function overlayHost() {
+  return document.fullscreenElement || document.body || document.documentElement;
+}
+
+/** A small pill in the top right corner; the emoji in the text picks the colour of its dot. */
 function showToast(text) {
-  // 1. Знаходимо всі активні тости, щоб розрахувати загальний зсув
-  const activeToasts = document.querySelectorAll('.toast-notification');
-  let offset = 20;
-  const toastHeight = 50; // Припустима фіксована висота тоста + відступ
+  const kinds = [
+    [/✅/, UI.ok],
+    [/⏳/, UI.warn],
+    [/⚠️|❌|🚫/, UI.accent],
+  ];
+  const colour = (kinds.find(([re]) => re.test(text)) || [null, UI.soft])[1];
+  const clean = text.replace(/\s*(✅|⏳|⚠️|❌|🚫|🔄|🎬)\s*/gu, ' ').trim();
 
-  if (activeToasts.length > 0) {
-    // Розраховуємо загальну висоту
-    offset += activeToasts.length * toastHeight;
+  let stack = document.getElementById('razom-toasts');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = 'razom-toasts';
+    stack.style.cssText = `
+      position: fixed; top: 12px; right: 12px; z-index: 2147483647; pointer-events: none;
+      display: flex; flex-direction: column; align-items: flex-end; gap: 5px;`;
   }
+  if (stack.parentNode !== overlayHost()) overlayHost().appendChild(stack);
 
-  const div = document.createElement('div');
-  div.textContent = text;
-  div.classList.add('toast-notification'); // Додаємо клас для пошуку
-
-  div.style.cssText = `
-  position: fixed; 
-  top: ${offset}px; 
-  right: 20px; 
-  z-index: 999999; 
-  background: rgba(0,0,0,0.8); 
-  color: white; 
-  padding: 10px 20px; 
-  border-radius: 5px; 
-  font-family: sans-serif; 
-  pointer-events: none;
-    `;
-
-  document.body.appendChild(div);
-  setTimeout(() => div.remove(), 3000);
+  const pill = document.createElement('div');
+  pill.className = 'toast-notification';
+  pill.style.cssText = `
+    display: flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 14px;
+    background: ${UI.bg}; color: ${UI.text}; font: ${UI.font}; max-width: 360px;
+    box-shadow: 0 4px 14px rgba(0,0,0,.35); transition: opacity .3s;`;
+  const dot = document.createElement('span');
+  dot.style.cssText = `width: 7px; height: 7px; border-radius: 50%; flex: none; background: ${colour};`;
+  const label = document.createElement('span');
+  label.textContent = clean;
+  pill.append(dot, label);
+  stack.appendChild(pill);
+  setTimeout(() => (pill.style.opacity = '0'), 2700);
+  setTimeout(() => pill.remove(), 3000);
 }
 
 // --- НОВЕ: Логіка відключення відео ---
@@ -546,26 +566,29 @@ function showBanner(text, buttons) {
   const bar = document.createElement('div');
   bar.id = 'razom-banner';
   bar.style.cssText = `
-    position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 2147483647;
-    background: #202124; color: #fff; padding: 12px 16px; border-radius: 8px;
-    font: 14px sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.5); display: flex;
-    gap: 10px; align-items: center; max-width: 90vw;`;
+    position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 2147483647;
+    display: flex; gap: 8px; align-items: center; max-width: 90vw; padding: 6px 6px 6px 12px;
+    background: ${UI.bg}; color: ${UI.text}; border-radius: 8px; font: ${UI.font};
+    box-shadow: 0 4px 16px rgba(0,0,0,.45);`;
   const label = document.createElement('span');
-  label.textContent = '🎬 ' + text;
+  label.textContent = text;
+  label.style.cssText = 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
   bar.appendChild(label);
   for (const b of buttons) {
     const btn = document.createElement('button');
     btn.textContent = b.label;
+    const primary = b.choice !== 'later';
     btn.style.cssText = `
-      background: ${b.choice === 'later' ? '#3c4043' : '#1e8e3e'}; color: #fff; border: 0;
-      border-radius: 5px; padding: 6px 10px; cursor: pointer; font: bold 13px sans-serif;`;
+      flex: none; border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer;
+      font: 600 ${UI.font}; color: ${primary ? '#fff' : UI.text};
+      background: ${primary ? UI.accent : '#26262c'};`;
     btn.addEventListener('click', () => {
       bar.remove();
       safeSendMessage({ action: 'banner-choice', choice: b.choice });
     });
     bar.appendChild(btn);
   }
-  document.body.appendChild(bar);
+  overlayHost().appendChild(bar);
 }
 
 /**
@@ -582,8 +605,8 @@ function showJoinOverlay(video) {
   const button = document.createElement('div');
   button.textContent = '▶ Натисни, щоб приєднатися';
   button.style.cssText = `
-    background: #1e8e3e; color: #fff; padding: 18px 28px; border-radius: 10px;
-    font: bold 20px sans-serif; box-shadow: 0 4px 20px rgba(0,0,0,.5);`;
+    background: ${UI.accent}; color: #fff; padding: 12px 22px; border-radius: 10px;
+    font: 600 16px Inter, "Segoe UI", Roboto, sans-serif; box-shadow: 0 4px 20px rgba(0,0,0,.5);`;
   overlay.appendChild(button);
   overlay.addEventListener('click', () => {
     overlay.remove();
@@ -591,7 +614,7 @@ function showJoinOverlay(video) {
     seekAsRemote(video, expectedPosition(roomState));
     if (isPlayingStatus(roomState)) video.play().catch(() => {});
   });
-  document.body.appendChild(overlay);
+  overlayHost().appendChild(overlay);
 }
 
 /** Stops syncing quietly: another frame or tab is taking over. */
@@ -738,33 +761,33 @@ function showCountdown(video, at) {
   el.style.cssText = `
     position: fixed; z-index: 2147483647; pointer-events: none;
     display: flex; align-items: center; justify-content: center;`;
-  const R = 34;
+  const R = 27;
   const C = 2 * Math.PI * R;
   // Built node by node: pages like YouTube forbid innerHTML (Trusted Types).
   const NS = 'http://www.w3.org/2000/svg';
   const disc = document.createElement('div');
-  disc.style.cssText = `position:relative;width:96px;height:96px;border-radius:50%;
-    background:rgba(0,0,0,.6);box-shadow:0 4px 20px rgba(0,0,0,.5);`;
+  disc.style.cssText = `position:relative;width:64px;height:64px;border-radius:50%;
+    background:rgba(17,17,20,.75);box-shadow:0 4px 16px rgba(0,0,0,.4);`;
   const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('width', '96');
-  svg.setAttribute('height', '96');
-  svg.setAttribute('viewBox', '0 0 96 96');
+  svg.setAttribute('width', '64');
+  svg.setAttribute('height', '64');
+  svg.setAttribute('viewBox', '0 0 64 64');
   svg.style.cssText = 'position:absolute;inset:0;transform:rotate(-90deg)';
   const circle = (stroke) => {
     const c = document.createElementNS(NS, 'circle');
-    for (const [k, v] of Object.entries({ cx: 48, cy: 48, r: R, fill: 'none', stroke, 'stroke-width': 6 })) {
+    for (const [k, v] of Object.entries({ cx: 32, cy: 32, r: R, fill: 'none', stroke, 'stroke-width': 4 })) {
       c.setAttribute(k, String(v));
     }
     svg.appendChild(c);
     return c;
   };
-  circle('rgba(255,255,255,.2)');
-  const ring = circle('#34a853');
+  circle('rgba(255,255,255,.18)');
+  const ring = circle(UI.accent);
   ring.setAttribute('stroke-linecap', 'round');
   ring.setAttribute('stroke-dasharray', String(C));
   const num = document.createElement('div');
   num.style.cssText = `position:absolute;inset:0;display:flex;align-items:center;
-    justify-content:center;color:#fff;font:bold 34px sans-serif;`;
+    justify-content:center;color:${UI.text};font:800 26px Inter,"Segoe UI",Roboto,sans-serif;`;
   disc.append(svg, num);
   el.appendChild(disc);
   countdown = { el, raf: 0 };
@@ -776,7 +799,7 @@ function showCountdown(video, at) {
       return;
     }
     // In fullscreen only the fullscreen element is drawn: put the countdown inside it.
-    const host = document.fullscreenElement || document.body || document.documentElement;
+    const host = overlayHost();
     if (el.parentNode !== host) host.appendChild(el);
     const r = video.getBoundingClientRect();
     const visible = r.width > 40 && r.height > 40;

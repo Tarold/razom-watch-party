@@ -2,7 +2,13 @@
   "manifest_version": 3,
   "name": "Разом",
   "version": "2.8",
-  "description": "Synchronize video playback with friends via Context Menu.",
+  "description": "Дивіться відео разом із друзями: play, пауза, перемотка і серії синхронно на будь-якому сайті.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "permissions": [
     "activeTab",
     "scripting",
@@ -18,7 +24,13 @@
     "service_worker": "service_worker.js"
   },
   "action": {
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    },
+    "default_title": "Разом"
   },
   "content_scripts": [
     {
