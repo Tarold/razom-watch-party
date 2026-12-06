@@ -19,6 +19,8 @@ let clockSamples = [];
 let roomState = null;
 /** Bumped by every connect(), so a superseded connect never opens its socket. */
 let connectGeneration = 0;
+/** 'create-room' or 'join-room': only a joiner is taken to the room's video. */
+let lastConnectAction = null;
 
 chrome.storage.local.get(['clock', 'roomState'], (res) => {
   if (res.clock && typeof res.clock.offset === 'number') {
@@ -68,6 +70,11 @@ function stopKeepAlive() {
 }
 
 function detachVideo(tabId) {
+  if (!syncFrame || syncFrame.tabId === tabId) {
+    syncFrame = null;
+    localVideo = null;
+    if (suspended) setSuspended(false);
+  }
   chrome.storage.local.set({
     videoAttached: false,
     syncedTabId: null,
@@ -139,6 +146,7 @@ function buildRestore(cb) {
       if (res.settings) restore.settings = res.settings;
       if (roomState) {
         restore.videoUrl = roomState.videoUrl || null;
+        if (roomVideo) restore.video = roomVideo;
         if (roomState.state) restore.playerState = extrapolate(roomState.state);
       }
       cb(restore);
@@ -151,6 +159,7 @@ function buildRestore(cb) {
  * room we were already in: the server may have restarted, so we send what we know about it.
  */
 function connect(roomId, actionType, resume = false) {
+  lastConnectAction = actionType;
   dropSocket();
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
@@ -279,22 +288,9 @@ function handleServerMessage(data, resume) {
       // keeps the synced tab, which is still attached.
       if (!resume) joined.videoAttached = false;
       chrome.storage.local.set(joined);
-      // Редірект-логіка (якщо URL не співпадає)
-      if (data.videoUrl && !resume) {
-        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-          const currentTab = tabs[0];
-          if (currentTab && currentTab.url !== data.videoUrl) {
-            // Inject script to ask user
-            chrome.scripting.executeScript({
-              target: { tabId: currentTab.id },
-              func: (url) => {
-                if (confirm(`Room is watching: ${url}\nGo there?`))
-                  window.location.href = url;
-              },
-              args: [data.videoUrl],
-            });
-          }
-        });
+      if (data.video) setRoomVideo(data.video);
+      if (!resume && lastConnectAction === 'join-room' && roomVideo) {
+        onRoomVideoChanged({ joining: true });
       }
 
       requestServerState();
@@ -308,7 +304,14 @@ function handleServerMessage(data, resume) {
         chrome.storage.local.set({ clock: { offset: clockOffset, rtt: null } });
       }
       setRoomState({ state: data.state, videoUrl: data.videoUrl });
-      // Отримали наказ синхронізуватися (від сервера або як відповідь на запит get-state)
+      if (data.video && !sameVideo(data.video, roomVideo)) {
+        setRoomVideo(data.video);
+        onRoomVideoChanged({ joining: false });
+      } else if (data.video) {
+        setRoomVideo({ ...roomVideo, ...data.video });
+      }
+      // Our player shows another video: its position means nothing to the room.
+      if (suspended) break;
 
       // --- ВИПРАВЛЕННЯ ПРОБЛЕМИ №2: Відправка в ЗБЕРЕЖЕНУ ВКЛАДКУ ---
       chrome.storage.local.get('syncedTabId', (res) => {
@@ -317,6 +320,7 @@ function handleServerMessage(data, resume) {
           chrome.tabs
             .sendMessage(targetTabId, {
               action: 'apply-status',
+              mediaKey: roomVideo ? roomVideo.mediaKey : null,
               status: data.state, // { playerStatus, second, timestamp (server clock) }
               initiatorId: data.initiatorId,
             })
@@ -364,6 +368,7 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
       dropSocket();
       stopKeepAlive();
       setRoomState(null);
+      resetVideoState();
       // 1. Відключаємо відео
       detachVideo(res.syncedTabId);
       // 2. Очищаємо решту
@@ -384,6 +389,9 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
   }
 
   if (req.action === 'video-detached-manual') {
+    syncFrame = null;
+    localVideo = null;
+    setSuspended(false);
     chrome.storage.local.set({
       videoAttached: false,
       syncedTabId: null,
@@ -408,40 +416,48 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
 
   // Video Selection: Content Script informs us it attached a video
   if (req.action === 'video-attached-request') {
-    // --- ЗАПИТ НА СТАН (SERVER AUTHORITY) ---
-    chrome.storage.local.get(['roomId', 'myUserId'], (res) => {
+    chrome.storage.local.get(['roomId'], (res) => {
       if (!res.roomId) {
         chrome.tabs
           .sendMessage(sender.tab.id, { action: 'sync-failed-no-room' })
           .catch(() => {});
         return;
       }
-      chrome.storage.local.set({
-        videoAttached: true,
-        syncedTabId: sender.tab.id, // ЗБЕРІГАЄМО ID Вкладки
-      });
-
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        // Шлемо запит на сервер, щоб отримати актуальний стан
-        socket.send(
-          JSON.stringify({
-            action: 'get-state',
-            roomId: res.roomId,
-            userId: res.myUserId,
-          }),
-        );
-      }
+      onLocalVideo(sender, req.info, req.status, req.explicit !== false);
     });
+  }
+
+  // The synced player switched to another video by itself (next episode, another one clicked).
+  if (req.action === 'video-changed') {
+    if (syncFrame && sender.tab && syncFrame.tabId === sender.tab.id) {
+      onLocalVideo(sender, req.info, req.status, false);
+    }
+  }
+
+  // Some frame shows a video: maybe the one the room is watching.
+  if (req.action === 'video-present' && sender.tab) {
+    onVideoPresent(sender, req.info);
+  }
+
+  if (req.action === 'banner-choice') {
+    if (req.choice === 'here') openRoomVideo(roomVideo, true);
+    if (req.choice === 'new') openRoomVideo(roomVideo, false);
+  }
+
+  if (req.action === 'open-room-video') {
+    getPrefs().then((prefs) => openRoomVideo(roomVideo, prefs.replaceTab));
   }
 
   // Video Control: Content Script sends update
   if (req.action === 'update-status') {
+    if (suspended) return;
     chrome.storage.local.get(['roomId', 'myUserId'], (res) => {
       if (res.roomId && socket && socket.readyState === WebSocket.OPEN) {
         setRoomState({
           state: req.status,
           videoUrl: roomState ? roomState.videoUrl : null,
         });
+        if (localVideo) setRoomVideo(localVideo);
         socket.send(
           JSON.stringify({
             action: 'video-update',
@@ -494,10 +510,10 @@ async function ensureContentScript(tabId) {
   }
 }
 
+/** `frameId` null: every frame of the tab. */
 function sendToFrame(tabId, frameId, message) {
-  return chrome.tabs
-    .sendMessage(tabId, message, { frameId })
-    .catch(() => undefined);
+  const options = frameId === null || frameId === undefined ? undefined : { frameId };
+  return chrome.tabs.sendMessage(tabId, message, options).catch(() => undefined);
 }
 
 /** The frame showing the largest video, if any. */
@@ -567,7 +583,11 @@ async function syncVideoInTab(tabId, clickedFrameId) {
 
   await chrome.tabs.sendMessage(tabId, { action: 'release-video' }).catch(() => {});
   const mode = frameId === clickedFrameId ? 'context' : 'auto';
-  const res = await sendToFrame(tabId, frameId, { action: 'activate-sync', mode });
+  const res = await sendToFrame(tabId, frameId, {
+    action: 'activate-sync',
+    mode,
+    explicit: true,
+  });
   return Boolean(res && res.found);
 }
 
@@ -590,5 +610,348 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
     return true; // async response
   }
 });
+
+// --- Room video: which episode, opening it, pausing sync on another one ---
+
+const DEFAULT_PREFS = {
+  autoOpenOnJoin: true,
+  autoOpenOnChange: true,
+  replaceTab: true,
+};
+/** Players that autoplay the next episode switch at about the same time: wait before opening. */
+const SWITCH_GRACE_MS = 4000;
+/** How long a tab we opened may take to show the room's video. */
+const PENDING_OPEN_MS = 30000;
+/** Shorter videos (ads, trailers) never make the room switch on their own. */
+const MIN_EPISODE_S = 180;
+
+let roomVideo = null; // { pageUrl, frameUrl, mediaKey, title }: what the room watches
+let localVideo = null; // what our synced frame shows
+let syncFrame = null; // { tabId, frameId } of the synced video
+let suspended = false; // our video is not the room's: nothing is sent or applied
+let pendingOpen = null; // { tabId, until }: a tab we opened for the room's video
+let autoOpenTimer = null;
+
+chrome.storage.local.get(
+  ['roomVideo', 'localVideo', 'syncFrame', 'suspended'],
+  (res) => {
+    roomVideo = res.roomVideo || null;
+    localVideo = res.localVideo || null;
+    syncFrame = res.syncFrame || null;
+    suspended = Boolean(res.suspended);
+  },
+);
+
+/** Same rule as the server (videoSyncServer/src/domain/room.ts). */
+function sameVideo(a, b) {
+  if (!a || !b) return false;
+  // One player page per episode: different players are different videos.
+  if (a.frameUrl && b.frameUrl && a.frameUrl !== b.frameUrl) return false;
+  if (a.mediaKey && b.mediaKey) return a.mediaKey === b.mediaKey;
+  if (a.frameUrl && b.frameUrl) return true;
+  return a.pageUrl === b.pageUrl;
+}
+
+function setRoomVideo(video) {
+  roomVideo = video;
+  chrome.storage.local.set({ roomVideo: video });
+}
+
+function saveLocal() {
+  chrome.storage.local.set({ localVideo, syncFrame });
+}
+
+function setSuspended(value) {
+  suspended = value;
+  chrome.storage.local.set({ suspended: value });
+  if (syncFrame) {
+    sendToFrame(syncFrame.tabId, syncFrame.frameId, {
+      action: 'set-suspended',
+      value,
+    });
+  }
+}
+
+function resetVideoState() {
+  cancelAutoOpen();
+  roomVideo = null;
+  localVideo = null;
+  syncFrame = null;
+  suspended = false;
+  pendingOpen = null;
+  setOffer(null);
+  chrome.storage.local.set({
+    roomVideo: null,
+    localVideo: null,
+    syncFrame: null,
+    suspended: false,
+  });
+}
+
+async function getPrefs() {
+  const { prefs } = await chrome.storage.local.get('prefs');
+  return { ...DEFAULT_PREFS, ...(prefs || {}) };
+}
+
+async function canControl() {
+  const s = await chrome.storage.local.get([
+    'settings',
+    'isOwner',
+    'hosts',
+    'myUserId',
+  ]);
+  const democracy = s.settings ? s.settings.democracy !== false : true;
+  return Boolean(
+    s.isOwner || democracy || (s.hosts || []).includes(s.myUserId),
+  );
+}
+
+/** The frame's description plus what only the tab knows: page URL and title. */
+function withPage(info, sender) {
+  return {
+    pageUrl: sender.tab.url,
+    frameUrl: sender.frameId === 0 ? null : info.frameUrl || null,
+    mediaKey: info.mediaKey || null,
+    title: (sender.tab.title || '').slice(0, 300) || null,
+  };
+}
+
+function cancelAutoOpen() {
+  if (autoOpenTimer) clearTimeout(autoOpenTimer);
+  autoOpenTimer = null;
+}
+
+/** An offer the popup and the extension badge show when we don't open the video ourselves. */
+function setOffer(video) {
+  chrome.storage.local.set({ offerVideo: video });
+  chrome.action.setBadgeText({ text: video ? '▶' : '' });
+  if (video) chrome.action.setBadgeBackgroundColor({ color: '#1e8e3e' });
+}
+
+/**
+ * Our player now shows `info`: attached by the user, found in a tab we opened, or switched
+ * by the player itself. If it is the room's video, sync. Otherwise a member who may control
+ * playback takes the room along; anyone else waits, suspended, for the room's video.
+ */
+async function onLocalVideo(sender, info, status, explicit) {
+  const video = withPage(info || {}, sender);
+  const tabId = sender.tab.id;
+  if (syncFrame && syncFrame.tabId !== tabId) {
+    chrome.tabs.sendMessage(syncFrame.tabId, { action: 'release-video' }).catch(() => {});
+  }
+  syncFrame = { tabId, frameId: sender.frameId };
+  localVideo = video;
+  saveLocal();
+  chrome.storage.local.set({ videoAttached: true, syncedTabId: tabId });
+
+  if (roomVideo && sameVideo(video, roomVideo)) {
+    if (pendingOpen && pendingOpen.tabId === tabId) {
+      pendingOpen = null;
+      sendToFrame(tabId, 0, { action: 'ensure-frame', frameUrl: null }); // found: stop steering
+    }
+    cancelAutoOpen();
+    setOffer(null);
+    if (suspended) setSuspended(false);
+    requestServerState();
+    return;
+  }
+
+  if ((explicit || !suspended) && (await canControl())) {
+    // The room follows us to this video.
+    cancelAutoOpen();
+    setOffer(null);
+    pendingOpen = null;
+    setRoomVideo(video);
+    if (suspended) setSuspended(false);
+    const { roomId, myUserId } = await chrome.storage.local.get([
+      'roomId',
+      'myUserId',
+    ]);
+    const payload = { video, videoUrl: video.pageUrl };
+    if (status) payload.playerState = status;
+    send({ action: 'video-update', roomId, userId: myUserId, payload });
+    if (status) setRoomState({ state: status, videoUrl: video.pageUrl });
+    requestServerState();
+    return;
+  }
+
+  setSuspended(true);
+  sendToFrame(tabId, 0, {
+    action: 'toast',
+    text: '⏸ Це інше відео, ніж у кімнаті: синхрон на паузі.',
+  });
+}
+
+/** The room moved to another video (or we just joined): follow it per the user's settings. */
+function onRoomVideoChanged({ joining }) {
+  if (syncFrame && localVideo && sameVideo(localVideo, roomVideo)) {
+    if (suspended) setSuspended(false);
+    return;
+  }
+  if (syncFrame) setSuspended(true);
+  cancelAutoOpen();
+  // Give our own player a moment: it may be switching to the same next episode.
+  const delay = syncFrame && !joining ? SWITCH_GRACE_MS : 0;
+  autoOpenTimer = setTimeout(async () => {
+    autoOpenTimer = null;
+    if (!roomVideo) return;
+    if (syncFrame && localVideo && sameVideo(localVideo, roomVideo)) return;
+    const prefs = await getPrefs();
+    const auto = joining ? prefs.autoOpenOnJoin : prefs.autoOpenOnChange;
+    if (auto) {
+      openRoomVideo(roomVideo, prefs.replaceTab);
+    } else {
+      setOffer(roomVideo);
+      if (syncFrame) {
+        sendToFrame(syncFrame.tabId, 0, {
+          action: 'banner',
+          text: `Кімната дивиться: ${roomVideo.title || roomVideo.pageUrl}`,
+          buttons: [
+            { choice: 'here', label: 'Відкрити тут' },
+            { choice: 'new', label: 'У новій вкладці' },
+            { choice: 'later', label: 'Пізніше' },
+          ],
+        });
+      }
+    }
+  }, delay);
+}
+
+function samePage(a, b) {
+  try {
+    const x = new URL(a);
+    const y = new URL(b);
+    return x.origin === y.origin && x.pathname === y.pathname && x.search === y.search;
+  } catch (err) {
+    return false;
+  }
+}
+
+/** A tab we may navigate away without losing anything the user cares about. */
+function isReplaceable(tab, video) {
+  if (!tab || !tab.url) return false;
+  if (/^(chrome|edge|about):\/\/(newtab|new-tab-page)/.test(tab.url)) return true;
+  try {
+    return new URL(tab.url).origin === new URL(video.pageUrl).origin;
+  } catch (err) {
+    return false;
+  }
+}
+
+/**
+ * Opens the room's video: in the synced tab (or a blank / same-site active tab) when
+ * `replace`, else in a new tab. Then the frames report their videos and the matching one is
+ * attached (onVideoPresent); a player in an iframe is pointed at the room's episode.
+ */
+async function openRoomVideo(video, replace) {
+  if (!video) return;
+  setOffer(null);
+  let tab = null;
+  if (replace) {
+    if (syncFrame) tab = await chrome.tabs.get(syncFrame.tabId).catch(() => null);
+    if (!tab) {
+      const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (isReplaceable(active, video)) tab = active;
+    }
+  }
+  if (syncFrame && (!tab || tab.id !== syncFrame.tabId)) {
+    chrome.tabs.sendMessage(syncFrame.tabId, { action: 'release-video' }).catch(() => {});
+    syncFrame = null;
+    localVideo = null;
+    saveLocal();
+    chrome.storage.local.set({ videoAttached: false, syncedTabId: null });
+  }
+  if (suspended) setSuspended(false);
+
+  let navigated = true;
+  if (tab && samePage(tab.url, video.pageUrl)) {
+    navigated = false; // same page, maybe another episode: switch the player in place
+    await chrome.tabs.update(tab.id, { active: true });
+  } else if (tab) {
+    await chrome.tabs.update(tab.id, { url: video.pageUrl, active: true });
+  } else {
+    tab = await chrome.tabs.create({ url: video.pageUrl });
+  }
+  pendingOpen = { tabId: tab.id, until: Date.now() + PENDING_OPEN_MS };
+  if (!navigated) {
+    await ensureContentScript(tab.id);
+    await sendToFrame(tab.id, 0, { action: 'ensure-frame', frameUrl: video.frameUrl || null });
+    sendToFrame(tab.id, null, { action: 'report-videos' });
+  }
+  const tabId = tab.id;
+  setTimeout(() => {
+    if (pendingOpen && pendingOpen.tabId === tabId) {
+      pendingOpen = null;
+      sendToFrame(tabId, 0, {
+        action: 'toast',
+        text: '⚠️ Не вдалося знайти потрібне відео. Увімкніть його на сторінці — синхрон підхопиться сам.',
+      });
+    }
+  }, PENDING_OPEN_MS);
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (!pendingOpen || pendingOpen.tabId !== tabId) return;
+  if (changeInfo.status === 'complete' && roomVideo) {
+    const message = { action: 'ensure-frame', frameUrl: roomVideo.frameUrl || null };
+    sendToFrame(tabId, 0, message).then(async (res) => {
+      if (res) return;
+      // The content script was not ready yet (or the page predates the extension).
+      await ensureContentScript(tabId);
+      sendToFrame(tabId, 0, message);
+    });
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (syncFrame && syncFrame.tabId === tabId) {
+    syncFrame = null;
+    localVideo = null;
+    saveLocal();
+    if (suspended) setSuspended(false);
+    chrome.storage.local.set({ videoAttached: false, syncedTabId: null });
+  }
+});
+
+async function frameHasActiveVideo(frame) {
+  const res = await sendToFrame(frame.tabId, frame.frameId, { action: 'ping-frame' });
+  return Boolean(res && res.active);
+}
+
+async function onVideoPresent(sender, info) {
+  if (!info) return;
+  const tabId = sender.tab.id;
+  const video = withPage(info, sender);
+  const opening = pendingOpen && pendingOpen.tabId === tabId && Date.now() < pendingOpen.until;
+  const synced = syncFrame && syncFrame.tabId === tabId;
+  if (!opening && !synced) return;
+
+  const activate = () =>
+    sendToFrame(tabId, sender.frameId, {
+      action: 'activate-sync',
+      mode: 'key',
+      mediaKey: info.mediaKey || null,
+      explicit: false,
+    });
+
+  if (roomVideo && sameVideo(video, roomVideo)) {
+    const already =
+      synced && syncFrame.frameId === sender.frameId && !suspended &&
+      localVideo && sameVideo(localVideo, roomVideo);
+    if (!already) activate();
+    return;
+  }
+  // The site replaced the player with a new one (next episode in a new iframe): if our synced
+  // player is gone and we were in sync, this is our new video and the room may follow.
+  if (
+    synced &&
+    !opening &&
+    !suspended &&
+    info.duration >= MIN_EPISODE_S &&
+    !(await frameHasActiveVideo(syncFrame))
+  ) {
+    activate();
+  }
+}
 
 resumeIfNeeded();

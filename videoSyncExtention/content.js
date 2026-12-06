@@ -88,6 +88,10 @@ function stopNudge(video) {
 function correctDrift() {
   const video = activeVideo;
   if (!video || !roomState || isInitializing || isRemoteUpdate) return;
+  if (suspended || !onAttachedVideo()) {
+    stopNudge(video);
+    return;
+  }
   if (
     !isPlayingStatus(roomState) ||
     video.paused ||
@@ -261,6 +265,264 @@ document.addEventListener(
   true,
 );
 
+// --- Which video is this ---
+/** Shorter videos (ads, trailers) never count as a new episode on their own. */
+const MIN_EPISODE_S = 180;
+let attachedKey = null; // identity of the video we synced; an ad in the same player differs
+let suspended = false; // the service worker says our video is not the room's
+const reportedKeys = new Set();
+const listenedVideos = new WeakSet();
+
+function stripUrl(url) {
+  if (!url || url.startsWith('blob:') || url.startsWith('data:')) return null;
+  try {
+    const u = new URL(url, location.href);
+    return u.origin + u.pathname;
+  } catch (err) {
+    return null;
+  }
+}
+
+/** Session tokens in media paths (e.g. /hls/AamXi3eRkuBdhA79BA==/) differ between viewers. */
+function isTokenSegment(segment) {
+  if (segment.length < 12 || /[_.\-]/.test(segment)) return false;
+  return (
+    segment.endsWith('=') ||
+    (/[a-z]/.test(segment) && /[A-Z]/.test(segment) && /\d/.test(segment))
+  );
+}
+
+function mediaUrlKey(url) {
+  const base = stripUrl(url);
+  if (!base) return null;
+  const u = new URL(base);
+  const path = u.pathname
+    .split('/')
+    .filter((segment) => !isTokenSegment(segment))
+    .join('/');
+  return u.origin + path;
+}
+
+function mediaKeyOf(video) {
+  const source = video.querySelector && video.querySelector('source[src]');
+  return mediaUrlKey(video.currentSrc || video.src || (source && source.src));
+}
+
+/** What identifies this video across browsers (the service worker adds page URL and title). */
+function describeVideo(video) {
+  return {
+    frameUrl: window === window.top ? null : stripUrl(location.href),
+    mediaKey: mediaKeyOf(video),
+    duration: Number.isFinite(video.duration) ? video.duration : null,
+  };
+}
+
+function keyOf(video) {
+  return mediaKeyOf(video) || stripUrl(location.href);
+}
+
+/** True while the active player shows the video we synced (not an ad or the next episode). */
+function onAttachedVideo() {
+  return Boolean(activeVideo) && keyOf(activeVideo) === attachedKey;
+}
+
+function currentStatus(video) {
+  return {
+    playerStatus: video.paused ? 'PAUSE' : 'PLAYING',
+    second: video.currentTime,
+    timestamp: serverNow(),
+  };
+}
+
+function markBorder() {
+  if (!activeVideo) return;
+  activeVideo.style.border = suspended ? '4px solid #f29900' : '4px solid #4CAF50';
+}
+
+/** Tells the service worker about a video here, once per video. */
+function reportVideo(video) {
+  if (!video || video === activeVideo) return;
+  const key = keyOf(video);
+  const info = describeVideo(video);
+  const tag = `${key}|${info.duration && info.duration >= MIN_EPISODE_S ? 'long' : 'short'}`;
+  if (reportedKeys.has(tag)) return;
+  reportedKeys.add(tag);
+  safeSendMessage({ action: 'video-present', info });
+}
+
+function reportBiggestVideo() {
+  const video = biggestVideo();
+  if (video) reportVideo(video);
+}
+
+/**
+ * Media events don't bubble, but a capturing listener on the document sees them all: a new
+ * source in a player (next episode, an ad) shows up here as loadstart / loadedmetadata.
+ */
+function onMediaEvent(event) {
+  const video = event.target;
+  if (!isVideo(video)) return;
+  if (video !== activeVideo) {
+    reportVideo(video);
+    return;
+  }
+  const key = keyOf(video);
+  if (key === attachedKey) {
+    // Our video is back (after an ad): catch up with the room.
+    if (event.type === 'loadedmetadata' && !suspended) {
+      safeSendMessage({ action: 'request-server-state' });
+    }
+    return;
+  }
+  // Ads are short; only a full-length video in our player is a new episode.
+  if (event.type !== 'loadedmetadata' || !(video.duration >= MIN_EPISODE_S)) return;
+  attachedKey = key;
+  isInitializing = true;
+  safeSendMessage({
+    action: 'video-changed',
+    info: describeVideo(video),
+    status: currentStatus(video),
+  });
+}
+document.addEventListener('loadstart', onMediaEvent, true);
+document.addEventListener('loadedmetadata', onMediaEvent, true);
+
+let reportTimer = null;
+new MutationObserver(() => {
+  if (reportTimer) return;
+  reportTimer = setTimeout(() => {
+    reportTimer = null;
+    reportBiggestVideo();
+  }, 1000);
+}).observe(document.documentElement, { childList: true, subtree: true });
+setTimeout(reportBiggestVideo, 500);
+
+let ensureTarget = null; // frame URL the page's player should show
+let ensureObserver = null;
+let ensureTimer = null;
+
+/** Points the player iframe at ensureTarget; true once it shows it. */
+function steerFrame() {
+  if (!ensureTarget) return true;
+  let origin;
+  try {
+    origin = new URL(ensureTarget).origin;
+  } catch (err) {
+    return true;
+  }
+  const frames = [...document.querySelectorAll('iframe')].filter((f) => {
+    try {
+      return Boolean(f.getAttribute('src')) && new URL(f.src, location.href).origin === origin;
+    } catch (err) {
+      return false;
+    }
+  });
+  if (frames.length === 0) return false;
+  if (frames.some((f) => stripUrl(f.src) === ensureTarget)) return true;
+  // Playlists on many sites are `<li data-file="//player/vod/123">`: clicking the episode keeps
+  // the site's own state (highlight, autoplay-next order) right.
+  const item = [...document.querySelectorAll('[data-file]')].find(
+    (el) => stripUrl(el.getAttribute('data-file')) === ensureTarget,
+  );
+  if (item) {
+    item.click();
+    if (frames.some((f) => stripUrl(f.src) === ensureTarget)) return true;
+  }
+  const area = (f) => f.getBoundingClientRect().width * f.getBoundingClientRect().height;
+  const biggest = frames.reduce((x, y) => (area(x) >= area(y) ? x : y));
+  biggest.src = ensureTarget;
+  return true;
+}
+
+/**
+ * Points the page's player iframe at the room's episode (series sites keep one page URL).
+ * Players are often inserted or set to a default episode after load: keep steering a while.
+ */
+function stopSteering() {
+  clearTimeout(ensureTimer);
+  if (ensureObserver) ensureObserver.disconnect();
+  ensureObserver = null;
+  ensureTarget = null;
+}
+
+// The user picking an episode themselves always wins over steering.
+for (const type of ['pointerdown', 'keydown']) {
+  document.addEventListener(type, (e) => e.isTrusted && stopSteering(), true);
+}
+
+function ensureFrame(frameUrl) {
+  if (!frameUrl) {
+    stopSteering();
+    return;
+  }
+  ensureTarget = frameUrl;
+  steerFrame();
+  if (!ensureObserver) {
+    ensureObserver = new MutationObserver(steerFrame);
+    ensureObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['src'],
+    });
+  }
+  clearTimeout(ensureTimer);
+  ensureTimer = setTimeout(stopSteering, 15000);
+}
+
+function showBanner(text, buttons) {
+  document.getElementById('syncplayer-banner')?.remove();
+  const bar = document.createElement('div');
+  bar.id = 'syncplayer-banner';
+  bar.style.cssText = `
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 2147483647;
+    background: #202124; color: #fff; padding: 12px 16px; border-radius: 8px;
+    font: 14px sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.5); display: flex;
+    gap: 10px; align-items: center; max-width: 90vw;`;
+  const label = document.createElement('span');
+  label.textContent = '🎬 ' + text;
+  bar.appendChild(label);
+  for (const b of buttons) {
+    const btn = document.createElement('button');
+    btn.textContent = b.label;
+    btn.style.cssText = `
+      background: ${b.choice === 'later' ? '#3c4043' : '#1e8e3e'}; color: #fff; border: 0;
+      border-radius: 5px; padding: 6px 10px; cursor: pointer; font: bold 13px sans-serif;`;
+    btn.addEventListener('click', () => {
+      bar.remove();
+      safeSendMessage({ action: 'banner-choice', choice: b.choice });
+    });
+    bar.appendChild(btn);
+  }
+  document.body.appendChild(bar);
+}
+
+/**
+ * Browsers block playback that no click started (a tab the extension opened, a player that
+ * waits for a click on its preview). One click on this overlay starts it and joins the room.
+ */
+function showJoinOverlay(video) {
+  if (document.getElementById('syncplayer-join')) return;
+  const overlay = document.createElement('div');
+  overlay.id = 'syncplayer-join';
+  overlay.style.cssText = `
+    position: fixed; inset: 0; z-index: 2147483647; background: rgba(0,0,0,.55);
+    display: flex; align-items: center; justify-content: center; cursor: pointer;`;
+  const button = document.createElement('div');
+  button.textContent = '▶ Натисни, щоб приєднатися';
+  button.style.cssText = `
+    background: #1e8e3e; color: #fff; padding: 18px 28px; border-radius: 10px;
+    font: bold 20px sans-serif; box-shadow: 0 4px 20px rgba(0,0,0,.5);`;
+  overlay.appendChild(button);
+  overlay.addEventListener('click', () => {
+    overlay.remove();
+    if (!roomState) return;
+    seekAsRemote(video, expectedPosition(roomState));
+    if (isPlayingStatus(roomState)) video.play().catch(() => {});
+  });
+  document.body.appendChild(overlay);
+}
+
 /** Stops syncing quietly: another frame or tab is taking over. */
 function releaseVideo() {
   if (!activeVideo) return;
@@ -268,26 +530,24 @@ function releaseVideo() {
   activeVideo.style.border = 'none';
   activeVideo = null;
   roomState = null;
+  attachedKey = null;
+  suspended = false;
   isInitializing = false;
 }
 
-function attachListeners(video) {
+function attachListeners(video, explicit = true) {
   if (!video) return;
 
-  // Якщо відео вже синхронізоване, і це та сама вкладка, то нічого не робимо
-  if (activeVideo === video) {
-    showToast('Відео вже синхронізовано! ✅');
-    return;
-  }
-
   // Якщо якесь інше відео було активне, відключаємо його (на випадок, якщо користувач змінив відео на сторінці)
-  if (activeVideo) {
+  if (activeVideo && activeVideo !== video) {
     stopDriftCorrection();
     activeVideo.style.border = 'none';
   }
 
   activeVideo = video;
-  activeVideo.style.border = '4px solid #4CAF50';
+  attachedKey = keyOf(video);
+  suspended = false;
+  markBorder();
 
   showToast('Відео знайдено! Перевірка стану кімнати... ⏳');
 
@@ -295,6 +555,9 @@ function attachListeners(video) {
   safeSendMessage({
     action: 'video-attached-request', // Змінено на "request"
     url: window.location.href,
+    info: describeVideo(video),
+    status: currentStatus(video),
+    explicit,
   });
 
   // 2. Вмикаємо режим ініціалізації (блокуємо відправку локальних подій)
@@ -310,6 +573,7 @@ function attachListeners(video) {
     // Якщо це оновлення від сервера АБО ми ще не отримали перший стан сервера (isInitializing)
     // АБО activeVideo = null (після detach)
     if (isRemoteUpdate || isInitializing || event.target !== activeVideo) return;
+    if (suspended || !onAttachedVideo()) return;
 
     // Перевіряємо, чи дозволено користувачу змінювати стан відео (перевірка democracy)
     if (roomSettings && !roomSettings.democracy && !isOwner) {
@@ -329,6 +593,7 @@ function attachListeners(video) {
 
     setTimeout(() => {
       if (isRemoteUpdate || isInitializing || !activeVideo) return;
+      if (suspended || !onAttachedVideo()) return;
 
       const status = {
         playerStatus: activeVideo.paused ? 'PAUSE' : 'PLAYING',
@@ -342,17 +607,25 @@ function attachListeners(video) {
     }, 100);
   };
 
-  // Додаємо слухачів до активного відео
-  activeVideo.addEventListener('play', eventHandler);
-  activeVideo.addEventListener('pause', eventHandler);
-  activeVideo.addEventListener('seeked', eventHandler);
+  // Додаємо слухачів до активного відео (one set per video element)
+  if (!listenedVideos.has(video)) {
+    listenedVideos.add(video);
+    video.addEventListener('play', eventHandler);
+    video.addEventListener('pause', eventHandler);
+    video.addEventListener('seeked', eventHandler);
+  }
   startDriftCorrection();
 }
 
 // --- Sync Logic ---
 
 function applyRemoteStatus(serverState) {
-  if (!activeVideo) return;
+  if (!activeVideo || suspended) return;
+  // An ad or another episode is playing in our player: wait for our video to come back.
+  if (!onAttachedVideo()) {
+    roomState = serverState;
+    return;
+  }
 
   // 🔥 ВИПРАВЛЕННЯ: Знімаємо блок після першого успішного sync
   if (isInitializing) {
@@ -377,7 +650,10 @@ function applyRemoteStatus(serverState) {
   }
 
   if (serverState.playerStatus === 'PLAYING') {
-    activeVideo.play().catch(() => {});
+    const video = activeVideo;
+    video.play().catch((err) => {
+      if (err && err.name === 'NotAllowedError') showJoinOverlay(video);
+    });
   } else {
     activeVideo.pause();
   }
@@ -395,13 +671,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       msg.mode === 'context' && lastRightClickedVideo?.isConnected
         ? lastRightClickedVideo
         : biggestVideo();
-    if (candidate) attachListeners(candidate);
-    sendResponse({ found: Boolean(candidate) });
+    let chosen = candidate;
+    if (msg.mode === 'key' && msg.mediaKey) {
+      chosen = allVideos().find((v) => mediaKeyOf(v) === msg.mediaKey) || candidate;
+    }
+    if (chosen) attachListeners(chosen, msg.explicit !== false);
+    sendResponse({ found: Boolean(chosen) });
     return;
   }
 
   if (msg.action === 'release-video') {
     releaseVideo();
+  }
+
+  if (msg.action === 'set-suspended') {
+    suspended = Boolean(msg.value);
+    markBorder();
+    if (suspended) stopNudge(activeVideo);
+    else safeSendMessage({ action: 'request-server-state' });
+  }
+
+  if (msg.action === 'ping-frame') {
+    sendResponse({ active: Boolean(activeVideo) && activeVideo.isConnected });
+    return;
+  }
+
+  if (msg.action === 'ensure-frame' && window === window.top) {
+    ensureFrame(msg.frameUrl);
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (msg.action === 'report-videos') {
+    reportedKeys.clear();
+    reportBiggestVideo();
+  }
+
+  if (msg.action === 'banner' && window === window.top) {
+    showBanner(msg.text, msg.buttons || []);
   }
 
   if (msg.action === 'toast') {

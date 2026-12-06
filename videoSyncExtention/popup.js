@@ -21,10 +21,22 @@ function updateUI() {
       'settings',
       'videoAttached',
       'clock',
+      'suspended',
+      'offerVideo',
+      'prefs',
     ],
     (data) => {
+      renderPrefs(data.prefs);
       if (data.roomId) {
         showScreen('room');
+        const offer = document.getElementById('offer');
+        if (data.offerVideo) {
+          offer.classList.remove('hidden');
+          document.getElementById('offer-title').textContent =
+            data.offerVideo.title || data.offerVideo.pageUrl;
+        } else {
+          offer.classList.add('hidden');
+        }
         document.getElementById('display-room-id').textContent = data.roomId;
         document.getElementById('display-room-emoji').textContent =
           data.roomName || '⏳';
@@ -45,7 +57,10 @@ function updateUI() {
 
         // 2. Статус Відео
         const videoEl = document.getElementById('video-status');
-        if (data.videoAttached) {
+        if (data.videoAttached && data.suspended) {
+          videoEl.textContent = 'Video: інше відео ⏸';
+          videoEl.className = 'status-badge status-waiting';
+        } else if (data.videoAttached) {
           videoEl.textContent = 'Video: Synced 🎬';
           videoEl.className = 'status-badge status-connected';
         } else {
@@ -154,3 +169,36 @@ chrome.storage.onChanged.addListener(() => {
 
 // Ініціалізація
 document.addEventListener('DOMContentLoaded', updateUI);
+
+// --- Settings ---
+const DEFAULT_PREFS = {
+  autoOpenOnJoin: true,
+  autoOpenOnChange: true,
+  replaceTab: true,
+};
+const PREF_INPUTS = {
+  autoOpenOnJoin: 'pref-open-on-join',
+  autoOpenOnChange: 'pref-open-on-change',
+  replaceTab: 'pref-replace-tab',
+};
+
+function renderPrefs(saved) {
+  const prefs = { ...DEFAULT_PREFS, ...(saved || {}) };
+  for (const [key, id] of Object.entries(PREF_INPUTS)) {
+    document.getElementById(id).checked = prefs[key];
+  }
+}
+
+for (const [key, id] of Object.entries(PREF_INPUTS)) {
+  document.getElementById(id).addEventListener('change', (e) => {
+    chrome.storage.local.get('prefs', (res) => {
+      const prefs = { ...DEFAULT_PREFS, ...(res.prefs || {}) };
+      prefs[key] = e.target.checked;
+      chrome.storage.local.set({ prefs });
+    });
+  });
+}
+
+document.getElementById('btn-open-room-video').addEventListener('click', () => {
+  chrome.runtime.sendMessage({ action: 'open-room-video' });
+});

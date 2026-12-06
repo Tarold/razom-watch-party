@@ -23,6 +23,17 @@ export const settingsPatchSchema = z.object({
 });
 
 /**
+ * Which video the room is watching. On many sites the page URL is the same for every episode,
+ * so the player frame and the media file identify it; any of them may be missing.
+ */
+export const videoInfoSchema = z.object({
+  pageUrl: urlSchema,
+  frameUrl: urlSchema.nullish(),
+  mediaKey: urlSchema.nullish(),
+  title: z.string().max(300).nullish(),
+});
+
+/**
  * What a reconnecting client remembers about its room. If the server restarted and lost the
  * room, it is recreated from this, so the session continues with the same code.
  */
@@ -32,6 +43,7 @@ export const roomRestoreSchema = z.object({
   hosts: z.array(userIdSchema).max(100).optional(),
   settings: settingsPatchSchema.optional(),
   videoUrl: urlSchema.nullish(),
+  video: videoInfoSchema.nullish(),
   playerState: playerStateSchema.optional(),
 });
 
@@ -69,6 +81,7 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
     payload: z.object({
       playerState: playerStateSchema.optional(),
       videoUrl: urlSchema.optional(),
+      video: videoInfoSchema.optional(),
     }),
   }),
   z.object({
@@ -83,6 +96,7 @@ export type ClientMessage = z.infer<typeof clientMessageSchema>;
 export type PlayerState = z.infer<typeof playerStateSchema>;
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;
 export type RoomRestore = z.infer<typeof roomRestoreSchema>;
+export type VideoInfo = z.infer<typeof videoInfoSchema>;
 
 export type RoomSettings = { democracy: boolean; autoSyncUrl: boolean };
 
@@ -94,11 +108,13 @@ export type ServerMessage =
       isOwner: boolean;
       settings: RoomSettings;
       videoUrl: string | null;
+      video: VideoInfo | null;
     }
   | {
       action: 'sync-video';
       state: PlayerState;
       videoUrl: string | null;
+      video: VideoInfo | null;
       /** userId of whoever caused the change, or 'server' for a direct get-state reply. */
       initiatorId: string;
       /** Server clock when this was sent; `state.timestamp` is on the same clock. */

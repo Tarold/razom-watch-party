@@ -1,6 +1,11 @@
 import type { Logger } from '../logger.js';
 import type { RoomStore } from '../persistence/room-store.js';
-import type { PlayerState, RoomRestore, SettingsPatch } from '../protocol.js';
+import type {
+  PlayerState,
+  RoomRestore,
+  SettingsPatch,
+  VideoInfo,
+} from '../protocol.js';
 import { KeyedMutex } from './keyed-mutex.js';
 import {
   type Connection,
@@ -107,6 +112,7 @@ export class RoomService {
       hosts: [userId],
       settings: { ...DEFAULT_SETTINGS },
       videoUrl: url ?? null,
+      video: url ? { pageUrl: url } : null,
       playerState: initialPlayerState(this.now()),
       members: new Map(),
     };
@@ -206,6 +212,7 @@ export class RoomService {
       action: 'sync-video',
       state: currentPlayerState(room.playerState, now),
       videoUrl: room.videoUrl,
+      video: room.video,
       initiatorId: 'server',
       serverTime: now,
     });
@@ -218,6 +225,7 @@ export class RoomService {
     update: {
       playerState?: PlayerState | undefined;
       videoUrl?: string | undefined;
+      video?: VideoInfo | undefined;
     },
     connection: Connection,
   ): boolean {
@@ -231,6 +239,7 @@ export class RoomService {
         action: 'sync-video',
         state: room.playerState,
         videoUrl: room.videoUrl,
+        video: room.video,
         initiatorId: userId,
         serverTime: now,
       },
@@ -287,6 +296,7 @@ export class RoomService {
       isOwner: room.ownerId === userId,
       settings: { ...room.settings },
       videoUrl: room.videoUrl,
+      video: room.video,
     });
     broadcast(room, roomMetaMessage(room));
   }
@@ -304,6 +314,7 @@ export class RoomService {
       hosts,
       settings: persisted.settings,
       videoUrl: null,
+      video: null,
       playerState: initialPlayerState(this.now()),
       members: new Map(),
     };
@@ -330,7 +341,10 @@ export class RoomService {
       ownerId,
       hosts,
       settings: mergeSettings({ ...DEFAULT_SETTINGS }, restore.settings ?? {}),
-      videoUrl: restore.videoUrl ?? null,
+      videoUrl: restore.video?.pageUrl ?? restore.videoUrl ?? null,
+      video:
+        restore.video ??
+        (restore.videoUrl ? { pageUrl: restore.videoUrl } : null),
       playerState: restore.playerState
         ? {
             ...restore.playerState,

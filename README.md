@@ -1,20 +1,26 @@
 # SyncPlayer: watch videos together
 
-A Chrome extension and a small WebSocket server that keep video playback in sync between friends on **any website with an HTML5 `<video>`**, including videos embedded in iframes. Create a room, share its three-digit code, right-click a video and choose **⚡ Синхронізувати це відео** (*Sync this video*). From then on, play, pause and seek are mirrored for everyone in the room.
+A Chrome extension and a small WebSocket server that keep video playback in sync between friends on **any website with an HTML5 `<video>`**, including videos embedded in iframes. Create a room, share its three-digit code, right-click a video and choose **⚡ Синхронізувати це відео** (_Sync this video_). From then on, play, pause and seek are mirrored for everyone in the room.
 
 The extension is built on Manifest V3. The server is a TypeScript service on Node.js 22 (`ws`, Zod, PostgreSQL), tested with Vitest and shipped as a Docker image.
 
 ## Features
 
-- **Works on any site.** The content script runs in every frame and attaches to whichever `<video>` you right-click, so no per-site integration is needed.
+- **Works on any site.** The content script runs in every frame (iframes and shadow DOM included) and finds the video under the cursor or the largest one on the page, so no per-site integration is needed. Sync it from the popup button, **Alt+Shift+S**, or the right-click menu (some players replace that menu with their own).
 - **Rooms.** Each room gets a random three-digit code and an emoji name such as 🍿🎬🚀. Anyone with the code can join. A room is deleted when its last member leaves.
 - **Roles and permissions.** The room creator is the owner and can switch **democracy mode**:
   - when it is on, anyone can control playback;
   - when it is off, only hosts can.
 
   When the owner leaves, ownership passes to the next member.
+
 - **Server-authoritative state.** The server stores the current URL, play or pause status and position. A newly attached player asks for this state first and only then starts sending its own events, so late joiners do not reset the room.
-- **Shared URL.** If you join a room that is watching a different page, the extension offers to open it.
+- **Episodes.** The room knows _which_ video it watches, not just the page: series sites keep one page URL for every episode, so the player frame (`ashdi.vip/vod/<id>`) and the media file (session tokens stripped) identify it.
+  - Joining a room opens its video and syncs it; a player in an iframe is switched to the room's episode by clicking the site's own playlist item (`[data-file]`) or by pointing the iframe at it.
+  - When someone who may control playback switches episode (or their player autoplays the next one), the room follows them, and everyone else is taken there too. If their own player already switched to the same episode, sync simply continues, without reloading anything.
+  - A member whose player shows another video is **paused** (orange frame): nothing is sent or applied until the room's video is back, by hand or automatically. Ads in the same player are ignored the same way.
+  - Settings in the popup: open the room's video on join, open it when the room switches, and open in the current tab or a new one. With auto-open off, a banner on the page and the popup offer it instead.
+  - If the browser blocks playback that no click started, a "▶ Натисни, щоб приєднатися" overlay starts it with one click.
 - **Loop-free sync.** Changes that arrive from the server are applied with a short guard window and are tagged with the user who started them, so a remote play or seek is not echoed back. Seeks are applied only when the drift exceeds 0.5 s.
 - **Resilient to MV3 lifecycle.** A keep-alive stops the service worker from being suspended mid-session. The synced tab is remembered, and if it is closed, its stale state is cleared.
 
@@ -31,17 +37,17 @@ The extension is built on Manifest V3. The server is a TypeScript service on Nod
                                             ◄── joined · room-meta-update · error
 ```
 
-| Path | Responsibility |
-| :--- | :--- |
-| `videoSyncExtention/manifest.json` | MV3 manifest: context menu, storage, scripting, content script for all frames |
-| `videoSyncExtention/service_worker.js` | WebSocket client, room lifecycle, message routing between popup, tabs and server |
-| `videoSyncExtention/content.js` | Video attachment, player event capture, applying remote state, toasts |
-| `videoSyncExtention/popup.*` | Create or join a room, room info and settings |
-| `videoSyncServer/src/protocol.ts` | Zod schemas for incoming messages and types for outgoing ones |
-| `videoSyncServer/src/domain/` | Room rules (permissions, ownership transfer, playback updates) and `RoomService`, which owns live rooms |
-| `videoSyncServer/src/persistence/` | `RoomStore` interface with PostgreSQL and in-memory implementations |
-| `videoSyncServer/src/ws/server.ts` | WebSocket and HTTP layer: validation, per-socket ordering, heartbeat, `GET /health` |
-| `videoSyncServer/migrations/` | SQL migrations, applied on startup |
+| Path                                   | Responsibility                                                                                          |
+| :------------------------------------- | :------------------------------------------------------------------------------------------------------ |
+| `videoSyncExtention/manifest.json`     | MV3 manifest: context menu, storage, scripting, content script for all frames                           |
+| `videoSyncExtention/service_worker.js` | WebSocket client, room lifecycle, message routing between popup, tabs and server                        |
+| `videoSyncExtention/content.js`        | Video attachment, player event capture, applying remote state, toasts                                   |
+| `videoSyncExtention/popup.*`           | Create or join a room, room info and settings                                                           |
+| `videoSyncServer/src/protocol.ts`      | Zod schemas for incoming messages and types for outgoing ones                                           |
+| `videoSyncServer/src/domain/`          | Room rules (permissions, ownership transfer, playback updates) and `RoomService`, which owns live rooms |
+| `videoSyncServer/src/persistence/`     | `RoomStore` interface with PostgreSQL and in-memory implementations                                     |
+| `videoSyncServer/src/ws/server.ts`     | WebSocket and HTTP layer: validation, per-socket ordering, heartbeat, `GET /health`                     |
+| `videoSyncServer/migrations/`          | SQL migrations, applied on startup                                                                      |
 
 ### Server design
 
@@ -73,16 +79,17 @@ npm run dev                            # watch mode via tsx; `npm run build && n
 
 Without `DATABASE_URL` the server still runs, but keeps rooms in memory only.
 
-| Variable | Default | Purpose |
-| :--- | :--- | :--- |
-| `HOST` / `PORT` | `0.0.0.0` / `3000` | Listen address |
-| `DATABASE_URL` | unset | PostgreSQL connection string. If unset, rooms are kept in memory |
-| `DATABASE_POOL_MAX` | `10` | Connection pool size |
-| `MIGRATE_ON_START` | `true` | Apply pending migrations at startup (`npm run migrate` does it on demand) |
-| `ROOM_IDLE_TTL_HOURS` | `24` | Persisted rooms idle for longer than this are pruned at startup |
-| `LOG_LEVEL` | `info` | pino log level |
+| Variable              | Default            | Purpose                                                                   |
+| :-------------------- | :----------------- | :------------------------------------------------------------------------ |
+| `HOST` / `PORT`       | `0.0.0.0` / `3000` | Listen address                                                            |
+| `DATABASE_URL`        | unset              | PostgreSQL connection string. If unset, rooms are kept in memory          |
+| `DATABASE_POOL_MAX`   | `10`               | Connection pool size                                                      |
+| `MIGRATE_ON_START`    | `true`             | Apply pending migrations at startup (`npm run migrate` does it on demand) |
+| `ROOM_IDLE_TTL_HOURS` | `24`               | Persisted rooms idle for longer than this are pruned at startup           |
+| `LOG_LEVEL`           | `info`             | pino log level                                                            |
 
 **2. Load the extension:**
+
 1. Open `chrome://extensions` and enable **Developer mode**.
 2. Click **Load unpacked** and select the `videoSyncExtention` folder.
 
@@ -104,7 +111,7 @@ The server needs no database for a group of friends: rooms live in memory, and i
 
    This writes `dist/syncplayer.zip`. Friends unzip it and load the `syncplayer` folder via **Load unpacked**.
 
-Free-plan behaviour: the instance sleeps after 15 minutes without traffic and takes about a minute to wake. While anyone is in a room, the extension pings every 20 s, so it never sleeps mid-film; the first connection after a pause shows *reconnecting…* until the server is up.
+Free-plan behaviour: the instance sleeps after 15 minutes without traffic and takes about a minute to wake. While anyone is in a room, the extension pings every 20 s, so it never sleeps mid-film; the first connection after a pause shows _reconnecting…_ until the server is up.
 
 ## Playback accuracy
 
@@ -133,11 +140,13 @@ GitHub Actions ([`.github/workflows/server.yml`](.github/workflows/server.yml)) 
 ## Status and roadmap
 
 Done:
+
 - server ported from a single JavaScript file to strict TypeScript, with an unchanged wire protocol;
 - rooms, members, roles and settings persisted in PostgreSQL with versioned migrations. Migration 002 aligns the old schema defaults (`democracy FALSE`, `auto_sync_url TRUE`) with the runtime defaults (democracy on, URL auto-sync off);
 - unit and integration tests, a Docker image, docker compose and CI.
 
 Planned:
+
 - configure the server URL from the popup instead of `config.js`;
 - localize the extension UI (currently Ukrainian) to English.
 

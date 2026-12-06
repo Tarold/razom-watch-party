@@ -54,6 +54,7 @@ describe('RoomService', () => {
           isOwner: true,
           settings: { democracy: true, autoSyncUrl: false },
           videoUrl: 'https://v.example',
+          video: { pageUrl: 'https://v.example' },
         },
         {
           action: 'room-meta-update',
@@ -201,6 +202,33 @@ describe('RoomService', () => {
   });
 
   describe('videoUpdate', () => {
+    it('switching episode on one page tells everyone the new video', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      conn('bob').clear();
+      const ep2 = {
+        pageUrl: 'https://v.example',
+        frameUrl: 'https://player.example/vod/2',
+        mediaKey: 'https://cdn.example/s01e02.mp4',
+        title: 'Episode 2',
+      };
+      const playing = { playerStatus: 'PLAYING', second: 1, timestamp: NOW };
+      service.videoUpdate(
+        room.id,
+        'alice',
+        { video: ep2, playerState: playing },
+        conn('alice'),
+      );
+      expect(conn('bob').last()).toMatchObject({
+        action: 'sync-video',
+        video: ep2,
+        videoUrl: 'https://v.example',
+        state: playing,
+      });
+      const carol = new FakeConnection();
+      await service.joinRoom(room.id, 'carol', carol);
+      expect(carol.ofType('joined')[0]).toMatchObject({ video: ep2 });
+    });
+
     const playing = { playerStatus: 'PLAYING', second: 12, timestamp: NOW };
 
     it('relays state to everyone except the sender', async () => {
@@ -217,6 +245,7 @@ describe('RoomService', () => {
         action: 'sync-video',
         state: playing,
         videoUrl: 'https://v.example',
+        video: { pageUrl: 'https://v.example' },
         initiatorId: 'bob',
         serverTime: NOW,
       });
@@ -272,6 +301,7 @@ describe('RoomService', () => {
           action: 'sync-video',
           state: { playerStatus: 'INIT', second: 0, timestamp: NOW },
           videoUrl: 'https://v.example',
+          video: { pageUrl: 'https://v.example' },
           initiatorId: 'server',
           serverTime: NOW,
         },
@@ -359,6 +389,7 @@ describe('RoomService', () => {
         action: 'sync-video',
         state: { playerStatus: 'PLAYING', second: 70, timestamp: NOW + 60_000 },
         videoUrl: 'https://v.example',
+        video: { pageUrl: 'https://v.example' },
         initiatorId: 'server',
         serverTime: NOW + 60_000,
       });
@@ -405,6 +436,7 @@ describe('RoomService', () => {
         hosts: ['alice', 'carol'],
         settings: { democracy: false, autoSyncUrl: false },
         videoUrl: 'https://v.example/film',
+        video: { pageUrl: 'https://v.example/film' },
         playerState: restore.playerState,
       });
       expect(bob.ofType('joined')[0]).toMatchObject({

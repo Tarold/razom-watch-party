@@ -95,6 +95,7 @@ describe('WebSocket server with PostgreSQL', () => {
       action: 'sync-video',
       state: { ...playerState, timestamp: expect.any(Number) as number },
       videoUrl: 'https://video.example/1',
+      video: { pageUrl: 'https://video.example/1' },
       initiatorId: 'user_2',
       serverTime: expect.any(Number) as number,
     });

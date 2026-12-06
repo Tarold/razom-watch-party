@@ -3,6 +3,7 @@ import type {
   RoomSettings,
   ServerMessage,
   SettingsPatch,
+  VideoInfo,
 } from '../protocol.js';
 
 /** A live client socket, abstracted so room logic can be tested without `ws`. */
@@ -22,6 +23,8 @@ export type Room = {
   settings: RoomSettings;
   /** Live-only state: never persisted, reset when a room is restored after a restart. */
   videoUrl: string | null;
+  /** The episode/video being watched; `videoUrl` mirrors its page URL. */
+  video: VideoInfo | null;
   playerState: PlayerState;
   members: Map<string, Connection>;
 };
@@ -103,6 +106,22 @@ export function roleOf(room: Room, userId: string): MemberRole {
 }
 
 /**
+ * Whether two descriptions point at the same video. Series sites keep one page URL for every
+ * episode, so the player frame and the media file decide; the page only when nothing else is known.
+ */
+export function sameVideo(
+  a: VideoInfo | null | undefined,
+  b: VideoInfo | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  // One player page per episode: different players are different videos.
+  if (a.frameUrl && b.frameUrl && a.frameUrl !== b.frameUrl) return false;
+  if (a.mediaKey && b.mediaKey) return a.mediaKey === b.mediaKey;
+  if (a.frameUrl && b.frameUrl) return true;
+  return a.pageUrl === b.pageUrl;
+}
+
+/**
  * Applies a playback update. A new video URL resets the player to a paused state at 0s,
  * taking precedence over any player state sent in the same update.
  */
@@ -111,17 +130,34 @@ export function applyVideoUpdate(
   update: {
     playerState?: PlayerState | undefined;
     videoUrl?: string | undefined;
+    video?: VideoInfo | undefined;
   },
   now: number,
 ): void {
-  if (update.playerState) {
-    room.playerState = {
-      ...update.playerState,
-      timestamp: normalizeTimestamp(update.playerState.timestamp, now),
-    };
+  const playerState = update.playerState
+    ? {
+        ...update.playerState,
+        timestamp: normalizeTimestamp(update.playerState.timestamp, now),
+      }
+    : undefined;
+  if (update.video) {
+    if (!sameVideo(update.video, room.video)) {
+      // A new episode: the sender's state describes it; without one, start it paused at 0.
+      room.video = update.video;
+      room.videoUrl = update.video.pageUrl;
+      room.playerState = playerState ?? {
+        playerStatus: 'PAUSE',
+        second: 0,
+        timestamp: now,
+      };
+      return;
+    }
+    room.video = { ...room.video, ...update.video };
   }
+  if (playerState) room.playerState = playerState;
   if (update.videoUrl && update.videoUrl !== room.videoUrl) {
     room.videoUrl = update.videoUrl;
+    room.video = null;
     room.playerState = { playerStatus: 'PAUSE', second: 0, timestamp: now };
   }
 }

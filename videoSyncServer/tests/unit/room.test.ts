@@ -10,6 +10,7 @@ import {
   randomRoomId,
   randomRoomName,
   roleOf,
+  sameVideo,
   transferOwnership,
 } from '../../src/domain/room.js';
 import { FakeConnection } from '../helpers.js';
@@ -22,6 +23,7 @@ function makeRoom(overrides: Partial<Room> = {}): Room {
     hosts: ['owner'],
     settings: { democracy: true, autoSyncUrl: false },
     videoUrl: null,
+    video: null,
     playerState: { playerStatus: 'INIT', second: 0, timestamp: 0 },
     members: new Map(),
     ...overrides,
@@ -57,6 +59,81 @@ describe('permissions', () => {
     expect(roleOf(room, 'owner')).toBe('OWNER');
     expect(roleOf(room, 'former-owner')).toBe('HOST');
     expect(roleOf(room, 'guest')).toBe('PARTICIPANT');
+  });
+});
+
+describe('sameVideo', () => {
+  const page = 'https://site.example/series';
+  it('tells episodes on one page apart by media file or player frame', () => {
+    expect(
+      sameVideo(
+        { pageUrl: page, mediaKey: 'e1' },
+        { pageUrl: page, mediaKey: 'e2' },
+      ),
+    ).toBe(false);
+    expect(
+      sameVideo(
+        { pageUrl: page, frameUrl: 'f1' },
+        { pageUrl: page, frameUrl: 'f1' },
+      ),
+    ).toBe(true);
+    expect(
+      sameVideo(
+        { pageUrl: page, frameUrl: 'f1' },
+        { pageUrl: page, frameUrl: 'f2' },
+      ),
+    ).toBe(false);
+  });
+  it('falls back to the page and never matches nothing', () => {
+    expect(
+      sameVideo({ pageUrl: page }, { pageUrl: page, mediaKey: 'e1' }),
+    ).toBe(true);
+    expect(sameVideo({ pageUrl: page }, null)).toBe(false);
+  });
+});
+
+describe('applyVideoUpdate with video info', () => {
+  const ep1 = {
+    pageUrl: 'https://site.example/s',
+    mediaKey: 'https://cdn/e1.mp4',
+  };
+  const ep2 = {
+    pageUrl: 'https://site.example/s',
+    mediaKey: 'https://cdn/e2.mp4',
+  };
+
+  it('a new episode with a state takes that state', () => {
+    const room = makeRoom({ video: ep1 });
+    const state = { playerStatus: 'PLAYING', second: 3, timestamp: 9 };
+    applyVideoUpdate(room, { video: ep2, playerState: state }, 10);
+    expect(room.video).toEqual(ep2);
+    expect(room.videoUrl).toBe(ep2.pageUrl);
+    expect(room.playerState).toEqual(state);
+  });
+
+  it('a new episode without a state starts paused at 0', () => {
+    const room = makeRoom({
+      video: ep1,
+      playerState: { playerStatus: 'PLAYING', second: 50, timestamp: 1 },
+    });
+    applyVideoUpdate(room, { video: ep2 }, 10);
+    expect(room.playerState).toEqual({
+      playerStatus: 'PAUSE',
+      second: 0,
+      timestamp: 10,
+    });
+  });
+
+  it('the same episode only updates the state', () => {
+    const room = makeRoom({ video: ep1 });
+    const state = { playerStatus: 'PAUSE', second: 7, timestamp: 9 };
+    applyVideoUpdate(
+      room,
+      { video: { ...ep1, title: 'Ep 1' }, playerState: state },
+      10,
+    );
+    expect(room.video).toEqual({ ...ep1, title: 'Ep 1' });
+    expect(room.playerState).toEqual(state);
   });
 });
 

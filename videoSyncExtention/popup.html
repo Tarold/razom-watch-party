@@ -54,6 +54,30 @@
         opacity: 0.6;
         cursor: wait;
       }
+      .prefs {
+        margin-top: 12px;
+        border-top: 1px solid #5f6368;
+        padding-top: 8px;
+        font-size: 12px;
+      }
+      .prefs summary {
+        cursor: pointer;
+        color: #8ab4f8;
+      }
+      .prefs label {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        margin: 6px 0;
+      }
+      .offer {
+        margin-top: 12px;
+        padding: 10px;
+        border-radius: 8px;
+        background: #303134;
+        text-align: center;
+        font-size: 13px;
+      }
       .hint {
         font-size: 12px;
         text-align: center;
@@ -96,6 +120,9 @@
       .status-connected {
         background: #1e8e3e;
       }
+      .status-waiting {
+        background: #f29900;
+      }
       .status-disconnected {
         background: #d93025;
       }
@@ -109,7 +136,7 @@
     </style>
   </head>
   <body>
-    <h1>SyncPlayer 2.4</h1>
+    <h1>SyncPlayer 2.5</h1>
 
     <div id="screen-menu">
       <button id="btn-create" class="btn btn-primary">
@@ -158,6 +185,13 @@
         </p>
       </div>
 
+      <div id="offer" class="offer hidden">
+        Кімната дивиться:<br /><b id="offer-title"></b>
+        <button id="btn-open-room-video" class="btn btn-primary">
+          ▶ Відкрити і синхронізувати
+        </button>
+      </div>
+
       <button id="btn-sync-tab" class="btn btn-sync">
         🎬 Синхронізувати відео на цій вкладці
       </button>
@@ -192,6 +226,22 @@
         Вийти
       </button>
     </div>
+
+    <details class="prefs" id="prefs">
+      <summary>⚙️ Налаштування</summary>
+      <label
+        ><input type="checkbox" id="pref-open-on-join" /> При вході в кімнату
+        відкривати її відео</label
+      >
+      <label
+        ><input type="checkbox" id="pref-open-on-change" /> Коли кімната
+        переходить на інше відео, відкривати його</label
+      >
+      <label
+        ><input type="checkbox" id="pref-replace-tab" /> Відкривати в поточній
+        вкладці (інакше в новій)</label
+      >
+    </details>
 
     <script src="popup.js"></script>
   </body>
