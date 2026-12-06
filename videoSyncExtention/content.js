@@ -688,6 +688,78 @@ function startDelayMs() {
 function cancelScheduledStart() {
   if (startTimer) clearTimeout(startTimer);
   startTimer = null;
+  hideCountdown();
+}
+
+// --- Countdown over the video while a common start is ahead ---
+let countdown = null; // { el, raf }
+
+function hideCountdown() {
+  if (!countdown) return;
+  cancelAnimationFrame(countdown.raf);
+  countdown.el.remove();
+  countdown = null;
+}
+
+function showCountdown(video, at) {
+  hideCountdown();
+  const total = Math.max(1, at - serverNow());
+  const el = document.createElement('div');
+  el.id = 'syncplayer-countdown';
+  el.style.cssText = `
+    position: fixed; z-index: 2147483647; pointer-events: none;
+    display: flex; align-items: center; justify-content: center;`;
+  const R = 34;
+  const C = 2 * Math.PI * R;
+  // Built node by node: pages like YouTube forbid innerHTML (Trusted Types).
+  const NS = 'http://www.w3.org/2000/svg';
+  const disc = document.createElement('div');
+  disc.style.cssText = `position:relative;width:96px;height:96px;border-radius:50%;
+    background:rgba(0,0,0,.6);box-shadow:0 4px 20px rgba(0,0,0,.5);`;
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('width', '96');
+  svg.setAttribute('height', '96');
+  svg.setAttribute('viewBox', '0 0 96 96');
+  svg.style.cssText = 'position:absolute;inset:0;transform:rotate(-90deg)';
+  const circle = (stroke) => {
+    const c = document.createElementNS(NS, 'circle');
+    for (const [k, v] of Object.entries({ cx: 48, cy: 48, r: R, fill: 'none', stroke, 'stroke-width': 6 })) {
+      c.setAttribute(k, String(v));
+    }
+    svg.appendChild(c);
+    return c;
+  };
+  circle('rgba(255,255,255,.2)');
+  const ring = circle('#34a853');
+  ring.setAttribute('stroke-linecap', 'round');
+  ring.setAttribute('stroke-dasharray', String(C));
+  const num = document.createElement('div');
+  num.style.cssText = `position:absolute;inset:0;display:flex;align-items:center;
+    justify-content:center;color:#fff;font:bold 34px sans-serif;`;
+  disc.append(svg, num);
+  el.appendChild(disc);
+  countdown = { el, raf: 0 };
+  const tick = () => {
+    if (!countdown || countdown.el !== el) return;
+    const left = at - serverNow();
+    if (left <= 0 || video !== activeVideo || suspended) {
+      hideCountdown();
+      return;
+    }
+    // In fullscreen only the fullscreen element is drawn: put the countdown inside it.
+    const host = document.fullscreenElement || document.body || document.documentElement;
+    if (el.parentNode !== host) host.appendChild(el);
+    const r = video.getBoundingClientRect();
+    const visible = r.width > 40 && r.height > 40;
+    el.style.left = `${visible ? r.left : 0}px`;
+    el.style.top = `${visible ? r.top : 0}px`;
+    el.style.width = `${visible ? r.width : window.innerWidth}px`;
+    el.style.height = `${visible ? r.height : window.innerHeight}px`;
+    num.textContent = String(Math.ceil(left / 1000));
+    ring.style.strokeDashoffset = String(C * (1 - left / total));
+    countdown.raf = requestAnimationFrame(tick);
+  };
+  tick();
 }
 
 function playAsRemote(video) {
@@ -710,8 +782,10 @@ function scheduleStart(video, second, at) {
     isRemoteUpdate = false;
   }, 500);
   warmUp(video);
+  showCountdown(video, at);
   startTimer = setTimeout(() => {
     startTimer = null;
+    hideCountdown();
     if (video !== activeVideo || suspended) return;
     playAsRemote(video);
   }, Math.max(0, at - serverNow()));
