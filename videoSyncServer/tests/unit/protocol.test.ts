@@ -53,6 +53,18 @@ describe('parseClientMessage', () => {
     expect(parseClientMessage(msg(100)).ok).toBe(false);
   });
 
+  it('bounds the start delay setting', () => {
+    const msg = (startDelayMs: number) =>
+      JSON.stringify({
+        action: 'update-settings',
+        userId: 'u',
+        roomId: '123',
+        payload: { settings: { startDelayMs } },
+      });
+    expect(parseClientMessage(msg(1500)).ok).toBe(true);
+    expect(parseClientMessage(msg(60_000)).ok).toBe(false);
+  });
+
   it('strips unknown settings keys', () => {
     const result = parseClientMessage(
       JSON.stringify({

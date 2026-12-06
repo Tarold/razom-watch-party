@@ -21,7 +21,7 @@ function makeRoom(overrides: Partial<Room> = {}): Room {
     name: '🍿🍿🍿',
     ownerId: 'owner',
     hosts: ['owner'],
-    settings: { democracy: true, autoSyncUrl: false },
+    settings: { democracy: true, autoSyncUrl: false, startDelayMs: 1500 },
     videoUrl: null,
     video: null,
     playerState: { playerStatus: 'INIT', second: 0, timestamp: 0 },
@@ -48,7 +48,7 @@ describe('permissions', () => {
 
   it('restricts playback to hosts when democracy is off', () => {
     const room = makeRoom({
-      settings: { democracy: false, autoSyncUrl: false },
+      settings: { democracy: false, autoSyncUrl: false, startDelayMs: 1500 },
     });
     expect(canControlPlayback(room, 'guest')).toBe(false);
     expect(canControlPlayback(room, 'owner')).toBe(true);
@@ -59,6 +59,22 @@ describe('permissions', () => {
     expect(roleOf(room, 'owner')).toBe('OWNER');
     expect(roleOf(room, 'former-owner')).toBe('HOST');
     expect(roleOf(room, 'guest')).toBe('PARTICIPANT');
+  });
+});
+
+describe('currentPlayerState before a scheduled start', () => {
+  it('stays at the start position until the start time', () => {
+    const state = { playerStatus: 'PLAYING', second: 30, timestamp: 2000 };
+    expect(currentPlayerState(state, 1000).second).toBe(30);
+    expect(currentPlayerState(state, 3000).second).toBe(31);
+  });
+});
+
+describe('mergeSettings start delay', () => {
+  it('keeps the delay unless patched', () => {
+    const base = { democracy: true, autoSyncUrl: false, startDelayMs: 1500 };
+    expect(mergeSettings(base, { democracy: false }).startDelayMs).toBe(1500);
+    expect(mergeSettings(base, { startDelayMs: 0 }).startDelayMs).toBe(0);
   });
 });
 
@@ -195,10 +211,10 @@ describe('mergeSettings', () => {
   it('only overrides provided keys', () => {
     expect(
       mergeSettings(
-        { democracy: true, autoSyncUrl: false },
+        { democracy: true, autoSyncUrl: false, startDelayMs: 1500 },
         { democracy: false },
       ),
-    ).toEqual({ democracy: false, autoSyncUrl: false });
+    ).toEqual({ democracy: false, autoSyncUrl: false, startDelayMs: 1500 });
   });
 });
 
@@ -240,7 +256,9 @@ describe('playback clock', () => {
 
   it('keeps timestamps within the allowed skew and replaces the rest', () => {
     expect(normalizeTimestamp(now - 200, now)).toBe(now - 200);
-    expect(normalizeTimestamp(now + 200, now)).toBe(now);
+    // A scheduled start (the room's start delay) may lie up to 5 s ahead.
+    expect(normalizeTimestamp(now + 1500, now)).toBe(now + 1500);
+    expect(normalizeTimestamp(now + 60_000, now)).toBe(now);
     expect(normalizeTimestamp(now - 60_000, now)).toBe(now);
     expect(normalizeTimestamp(Number.NaN, now)).toBe(now);
   });

@@ -20,7 +20,7 @@ The extension is built on Manifest V3. The server is a TypeScript service on Nod
   - When someone who may control playback switches episode (or their player autoplays the next one), the room follows them, and everyone else is taken there too. If their own player already switched to the same episode, sync simply continues, without reloading anything.
   - A member whose player shows another video is **paused** (popup: "інше відео ⏸"): nothing is sent or applied until the room's video is back, by hand or automatically. Ads in the same player are ignored the same way.
   - Single-page sites such as YouTube reuse one player: the page URL (with `?v=`, without `t=`, `si=` and tracking) identifies the video, and a URL change is noticed within a second.
-  - Synced tabs are kept in a green **"SyncPlayer <код>"** tab group; leaving the room ungroups them.
+  - **The tab group is the control.** A tab in the `▶ <код>` group is the synced one: drag a tab in to sync its video, drag it out to stop (the popup button and Alt+Shift+S do the same). The title shows the state: `▶` green synced, `⏸` orange on another video, `⏳` blue opening the room's video, `⚠` grey disconnected. With democracy on (or for the owner/hosts) a tab with another video takes the room along; a participant's is paused until the room's video is there.
   - Settings in the popup: open the room's video on join, open it when the room switches, and open in the current tab or a new one. With auto-open off, a banner on the page and the popup offer it instead.
   - If the browser blocks playback that no click started, a "▶ Натисни, щоб приєднатися" overlay starts it with one click.
 - **Loop-free sync.** Changes that arrive from the server are applied with a short guard window and are tagged with the user who started them, so a remote play or seek is not echoed back. Seeks are applied only when the drift exceeds 0.5 s.
@@ -119,6 +119,7 @@ Free-plan behaviour: the instance sleeps after 15 minutes without traffic and ta
 
 - **Clock sync.** Every 20 s the extension pings the server and estimates the offset to the server clock (NTP-style, keeping the lowest-round-trip sample). Playback events are stamped on the server clock, so network delay is compensated rather than added.
 - **Late joiners.** The server extrapolates the position of a playing video, so someone joining mid-film lands where the room is, not where the last event left it.
+- **Starting together.** A play or seek is scheduled for everyone, host included, on the shared clock after the room's start delay (owner's setting: off / 1 / 1.5 / 2 / 3 s, default 1.5 s), so every viewer has the stream loaded. A paused joiner's player is warmed up (preload, or a silent play/pause for players that load lazily) before anyone presses play.
 - **Speed.** The player's speed (0.5×, 1.5×, …) is part of the room state; positions are extrapolated at that speed.
 - **Continuous correction.** Once a second each player compares itself to the room's timeline. Drift over 0.1 s is closed by playing up to 10% faster or slower (pitch is preserved); over 1 s, the player jumps. A lagging viewer never drags the others back.
 

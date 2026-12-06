@@ -100,7 +100,7 @@ function stopNudge(video) {
 function correctDrift() {
   const video = activeVideo;
   if (!video || !roomState || isInitializing || isRemoteUpdate) return;
-  if (suspended || !onAttachedVideo()) {
+  if (suspended || !onAttachedVideo() || startTimer) {
     stopNudge(video);
     return;
   }
@@ -611,7 +611,7 @@ function attachListeners(video, explicit = true) {
   const eventHandler = (event) => {
     // Якщо це оновлення від сервера АБО ми ще не отримали перший стан сервера (isInitializing)
     // АБО activeVideo = null (після detach)
-    if (isRemoteUpdate || isInitializing || event.target !== activeVideo) return;
+    if (isRemoteUpdate || isInitializing || warming || event.target !== activeVideo) return;
     if (suspended || !onAttachedVideo()) return;
 
     // Перевіряємо, чи дозволено користувачу змінювати стан відео (перевірка democracy)
@@ -623,6 +623,11 @@ function attachListeners(video, explicit = true) {
     // Pressing play while the room is already playing (e.g. autoplay was blocked) means
     // "catch up", not "everyone jump to where I am".
     if (event.type === 'play' && roomState && isPlayingStatus(roomState)) {
+      if (startTimer) {
+        // The common start is still ahead: wait for it with everyone.
+        scheduleStart(activeVideo, roomState.second, roomState.timestamp);
+        return;
+      }
       const expected = expectedPosition(roomState);
       if (Math.abs(activeVideo.currentTime - expected) > SEEK_THRESHOLD_S) {
         seekAsRemote(activeVideo, expected);
@@ -634,9 +639,17 @@ function attachListeners(video, explicit = true) {
       if (isRemoteUpdate || isInitializing || !activeVideo) return;
       if (suspended || !onAttachedVideo()) return;
 
+      if (warming) return;
       const status = currentStatus(activeVideo);
       // Our own drift corrections and remote changes that already match the room are not news.
       if (matchesRoom(status)) return;
+      cancelScheduledStart();
+      const delay = startDelayMs();
+      if (isPlayingStatus(status) && delay > 0) {
+        // Everyone, us included, starts at the same moment, once the stream had time to load.
+        status.timestamp = serverNow() + delay;
+        scheduleStart(activeVideo, status.second, status.timestamp);
+      }
       roomState = status;
       safeSendMessage({ action: 'update-status', status: status });
     }, 100);
@@ -663,8 +676,84 @@ function attachListeners(video, explicit = true) {
 
 // --- Sync Logic ---
 
+// --- Starting together ---
+let startTimer = null;
+let warming = false; // our own muted play/pause to make a lazy player load: never news
+
+function startDelayMs() {
+  const ms = roomSettings && roomSettings.startDelayMs;
+  return Number.isFinite(ms) ? Math.max(0, Math.min(5000, ms)) : 0;
+}
+
+function cancelScheduledStart() {
+  if (startTimer) clearTimeout(startTimer);
+  startTimer = null;
+}
+
+function playAsRemote(video) {
+  isRemoteUpdate = true;
+  video.play().catch((err) => {
+    if (err && err.name === 'NotAllowedError') showJoinOverlay(video);
+  });
+  setTimeout(() => {
+    isRemoteUpdate = false;
+  }, 500);
+}
+
+/** Holds the video at `second` and starts it at `at` (server clock), like everyone else. */
+function scheduleStart(video, second, at) {
+  cancelScheduledStart();
+  isRemoteUpdate = true;
+  if (Math.abs(video.currentTime - second) > PAUSED_SEEK_THRESHOLD_S) video.currentTime = second;
+  video.pause();
+  setTimeout(() => {
+    isRemoteUpdate = false;
+  }, 500);
+  warmUp(video);
+  startTimer = setTimeout(() => {
+    startTimer = null;
+    if (video !== activeVideo || suspended) return;
+    playAsRemote(video);
+  }, Math.max(0, at - serverNow()));
+}
+
+/**
+ * Makes a paused player fetch its stream before anyone presses play: players with
+ * preload="none" otherwise start loading only then, seconds behind the others.
+ */
+function warmUp(video) {
+  if (video.readyState >= 3) return;
+  video.preload = 'auto';
+  const src = video.currentSrc || video.src || '';
+  // load() would tear down a MediaSource (blob:) player such as YouTube's: leave those alone.
+  if (video.readyState === 0 && src && !src.startsWith('blob:')) {
+    video.load();
+  }
+  setTimeout(() => {
+    if (video !== activeVideo || video.readyState > 0 || !video.paused) return;
+    // Players that create the source on the first play: a silent play/pause makes them load.
+    const muted = video.muted;
+    warming = true;
+    video.muted = true;
+    video
+      .play()
+      .then(() => video.pause())
+      .catch(() => {})
+      .finally(() => {
+        video.muted = muted;
+        if (roomState && !isPlayingStatus(roomState)) {
+          video.currentTime = roomState.second;
+        }
+        setTimeout(() => {
+          warming = false;
+        }, 500);
+      });
+  }, 2000);
+}
+
 function applyRemoteStatus(serverState) {
   if (!activeVideo || suspended) return;
+  cancelScheduledStart();
   // An ad or another episode is playing in our player: wait for our video to come back.
   if (!onAttachedVideo()) {
     roomState = serverState;
@@ -696,6 +785,15 @@ function applyRemoteStatus(serverState) {
     activeVideo.currentTime = target;
   }
 
+  if (serverState.playerStatus === 'PLAYING' && serverState.timestamp > serverNow() + 30) {
+    // A start scheduled for everyone (the room's start delay): wait for it.
+    setTimeout(() => {
+      isRemoteUpdate = false;
+    }, 500);
+    scheduleStart(activeVideo, serverState.second, serverState.timestamp);
+    return;
+  }
+
   if (serverState.playerStatus === 'PLAYING') {
     const video = activeVideo;
     video.play().catch((err) => {
@@ -703,6 +801,7 @@ function applyRemoteStatus(serverState) {
     });
   } else {
     activeVideo.pause();
+    warmUp(activeVideo);
   }
 
   setTimeout(() => {

@@ -9,6 +9,7 @@ type RoomRow = {
   owner_id: string;
   democracy: boolean | null;
   auto_sync_url: boolean | null;
+  start_delay_ms: number | null;
   hosts: string[];
 };
 
@@ -27,15 +28,20 @@ export class PostgresRoomStore implements RoomStore {
         [room.id, room.name, room.ownerId],
       );
       await client.query(
-        'INSERT INTO room_settings (room_id, democracy, auto_sync_url) VALUES ($1, $2, $3)',
-        [room.id, room.settings.democracy, room.settings.autoSyncUrl],
+        'INSERT INTO room_settings (room_id, democracy, auto_sync_url, start_delay_ms) VALUES ($1, $2, $3, $4)',
+        [
+          room.id,
+          room.settings.democracy,
+          room.settings.autoSyncUrl,
+          room.settings.startDelayMs,
+        ],
       );
     });
   }
 
   async findRoom(roomId: string): Promise<PersistedRoom | null> {
     const { rows } = await this.pool.query<RoomRow>(
-      `SELECT r.id, r.name, r.owner_id, s.democracy, s.auto_sync_url,
+      `SELECT r.id, r.name, r.owner_id, s.democracy, s.auto_sync_url, s.start_delay_ms,
               COALESCE(
                 ARRAY_AGG(u.id ORDER BY u.id) FILTER (WHERE u.role IN ('OWNER', 'HOST')),
                 '{}'
@@ -44,7 +50,7 @@ export class PostgresRoomStore implements RoomStore {
          LEFT JOIN room_settings s ON s.room_id = r.id
          LEFT JOIN users u ON u.room_id = r.id
         WHERE r.id = $1
-        GROUP BY r.id, s.democracy, s.auto_sync_url`,
+        GROUP BY r.id, s.democracy, s.auto_sync_url, s.start_delay_ms`,
       [roomId],
     );
     const row = rows[0];
@@ -57,6 +63,7 @@ export class PostgresRoomStore implements RoomStore {
       settings: {
         democracy: row.democracy ?? true,
         autoSyncUrl: row.auto_sync_url ?? false,
+        startDelayMs: row.start_delay_ms ?? 1500,
       },
       hosts: row.hosts,
     };
@@ -77,11 +84,12 @@ export class PostgresRoomStore implements RoomStore {
 
   async updateSettings(roomId: string, settings: RoomSettings): Promise<void> {
     await this.pool.query(
-      `INSERT INTO room_settings (room_id, democracy, auto_sync_url)
-       VALUES ($1, $2, $3)
+      `INSERT INTO room_settings (room_id, democracy, auto_sync_url, start_delay_ms)
+       VALUES ($1, $2, $3, $4)
        ON CONFLICT (room_id) DO UPDATE
-         SET democracy = EXCLUDED.democracy, auto_sync_url = EXCLUDED.auto_sync_url`,
-      [roomId, settings.democracy, settings.autoSyncUrl],
+         SET democracy = EXCLUDED.democracy, auto_sync_url = EXCLUDED.auto_sync_url,
+             start_delay_ms = EXCLUDED.start_delay_ms`,
+      [roomId, settings.democracy, settings.autoSyncUrl, settings.startDelayMs],
     );
   }
 

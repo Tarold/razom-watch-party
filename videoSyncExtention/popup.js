@@ -74,6 +74,10 @@ function updateUI() {
           adminPanel.classList.remove('hidden');
           document.getElementById('chk-democracy').checked =
             data.settings?.democracy || false;
+          const delay = data.settings?.startDelayMs;
+          document.getElementById('sel-start-delay').value = String(
+            Number.isFinite(delay) ? delay : 0,
+          );
         } else {
           adminPanel.classList.add('hidden');
         }
@@ -131,6 +135,18 @@ document.getElementById('chk-democracy').addEventListener('change', (e) => {
         action: 'update-settings',
         roomId: res.roomId,
         settings: { democracy: e.target.checked },
+      });
+    }
+  });
+});
+
+document.getElementById('sel-start-delay').addEventListener('change', (e) => {
+  chrome.storage.local.get('roomId', (res) => {
+    if (res.roomId) {
+      chrome.runtime.sendMessage({
+        action: 'update-settings',
+        roomId: res.roomId,
+        settings: { startDelayMs: Number(e.target.value) },
       });
     }
   });

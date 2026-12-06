@@ -136,7 +136,7 @@
     </style>
   </head>
   <body>
-    <h1>SyncPlayer 2.6</h1>
+    <h1>SyncPlayer 2.7</h1>
 
     <div id="screen-menu">
       <button id="btn-create" class="btn btn-primary">
@@ -196,7 +196,7 @@
         🎬 Синхронізувати відео на цій вкладці
       </button>
       <div id="sync-tab-result" class="hint">
-        або Alt+Shift+S на сторінці з відео
+        або Alt+Shift+S, або перетягніть вкладку в групу «▶ код»
       </div>
 
       <div
@@ -213,6 +213,18 @@
           style="font-size: 12px; display: flex; align-items: center; gap: 5px"
         >
           <input type="checkbox" id="chk-democracy" /> Демократія (всі керують)
+        </label>
+        <label
+          style="font-size: 12px; display: flex; align-items: center; gap: 5px; margin-top: 6px"
+        >
+          Затримка старту
+          <select id="sel-start-delay" style="background: #3c4043; color: #fff; border: 1px solid #5f6368; border-radius: 4px">
+            <option value="0">вимк</option>
+            <option value="1000">1 с</option>
+            <option value="1500">1.5 с</option>
+            <option value="2000">2 с</option>
+            <option value="3000">3 с</option>
+          </select>
         </label>
       </div>
       <button

@@ -33,6 +33,7 @@ export type Room = {
 export const DEFAULT_SETTINGS: Readonly<RoomSettings> = {
   democracy: true,
   autoSyncUrl: false,
+  startDelayMs: 1500,
 };
 
 export const ROOM_EMOJIS = [
@@ -73,9 +74,17 @@ export function initialPlayerState(now: number): PlayerState {
  */
 export const MAX_TIMESTAMP_SKEW_MS = 10_000;
 
+/** A play/seek may be scheduled this far ahead (the room's start delay), but no further. */
+export const MAX_START_DELAY_MS = 5_000;
+
 export function normalizeTimestamp(timestamp: number, now: number): number {
   if (!Number.isFinite(timestamp)) return now;
-  if (timestamp > now || now - timestamp > MAX_TIMESTAMP_SKEW_MS) return now;
+  if (
+    timestamp - now > MAX_START_DELAY_MS ||
+    now - timestamp > MAX_TIMESTAMP_SKEW_MS
+  ) {
+    return now;
+  }
   return timestamp;
 }
 
@@ -170,6 +179,7 @@ export function mergeSettings(
   return {
     democracy: patch.democracy ?? current.democracy,
     autoSyncUrl: patch.autoSyncUrl ?? current.autoSyncUrl,
+    startDelayMs: patch.startDelayMs ?? current.startDelayMs,
   };
 }
 

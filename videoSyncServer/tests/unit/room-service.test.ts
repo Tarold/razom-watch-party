@@ -52,7 +52,7 @@ describe('RoomService', () => {
           roomId: '550',
           roomName: expect.any(String) as string,
           isOwner: true,
-          settings: { democracy: true, autoSyncUrl: false },
+          settings: { democracy: true, autoSyncUrl: false, startDelayMs: 1500 },
           videoUrl: 'https://v.example',
           video: { pageUrl: 'https://v.example' },
         },
@@ -61,12 +61,12 @@ describe('RoomService', () => {
           users: ['alice'],
           ownerId: 'alice',
           hosts: ['alice'],
-          settings: { democracy: true, autoSyncUrl: false },
+          settings: { democracy: true, autoSyncUrl: false, startDelayMs: 1500 },
         },
       ]);
       expect(await store.findRoom('550')).toMatchObject({
         ownerId: 'alice',
-        settings: { democracy: true, autoSyncUrl: false },
+        settings: { democracy: true, autoSyncUrl: false, startDelayMs: 1500 },
         hosts: ['alice'],
       });
     });
@@ -76,7 +76,7 @@ describe('RoomService', () => {
         id: '550',
         name: 'x',
         ownerId: 'someone',
-        settings: { democracy: true, autoSyncUrl: false },
+        settings: { democracy: true, autoSyncUrl: false, startDelayMs: 1500 },
       });
       const room = await service.createRoom(
         'alice',
@@ -157,7 +157,7 @@ describe('RoomService', () => {
         name: room.name,
         ownerId: 'alice',
         hosts: ['alice'],
-        settings: { democracy: false, autoSyncUrl: false },
+        settings: { democracy: false, autoSyncUrl: false, startDelayMs: 1500 },
         videoUrl: null,
       });
       expect(alice.messages[0]).toMatchObject({
@@ -184,7 +184,7 @@ describe('RoomService', () => {
         users: ['bob', 'carol'],
         ownerId: 'bob',
         hosts: ['alice', 'bob'],
-        settings: { democracy: true, autoSyncUrl: false },
+        settings: { democracy: true, autoSyncUrl: false, startDelayMs: 1500 },
       });
       expect((await store.findRoom(room.id))?.ownerId).toBe('bob');
     });
@@ -322,7 +322,7 @@ describe('RoomService', () => {
 
       expect(conn('bob').last()).toMatchObject({
         action: 'room-meta-update',
-        settings: { democracy: false, autoSyncUrl: false },
+        settings: { democracy: false, autoSyncUrl: false, startDelayMs: 1500 },
       });
       expect((await store.findRoom(room.id))?.settings.democracy).toBe(false);
     });
@@ -434,7 +434,7 @@ describe('RoomService', () => {
         name: '🍿🎬🚀',
         ownerId: 'alice',
         hosts: ['alice', 'carol'],
-        settings: { democracy: false, autoSyncUrl: false },
+        settings: { democracy: false, autoSyncUrl: false, startDelayMs: 1500 },
         videoUrl: 'https://v.example/film',
         video: { pageUrl: 'https://v.example/film' },
         playerState: restore.playerState,

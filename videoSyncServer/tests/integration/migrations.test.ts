@@ -35,6 +35,7 @@ describe('migrations', () => {
       '001_initial_schema.sql',
       '002_align_settings_defaults.sql',
       '003_use_timestamptz.sql',
+      '004_start_delay.sql',
     ]);
 
     // Existing rows keep their values; new rows get the runtime defaults.
