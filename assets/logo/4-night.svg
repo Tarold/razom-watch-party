@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- Разом: the letter R -->
-  <rect width="512" height="512" rx="112" fill="#1e8e3e"/>
-  <g fill="#ffffff" stroke="#ffffff" stroke-linecap="round" stroke-linejoin="round" transform="translate(4 -8)">
+  <!-- Разом: the letter R (Нічний сеанс) -->
+  <rect width="512" height="512" rx="112" fill="#16172d"/>
+  <g fill="#ffb703" stroke="#ffb703" stroke-linecap="round" stroke-linejoin="round" transform="translate(4 -8)">
     <rect x="148" y="104" width="64" height="320" rx="32" stroke="none"/>
     <path d="M180 136 H268 A80 80 0 0 1 268 296 H180" fill="none" stroke-width="64"/>
     <path d="M256 300 L356 408" fill="none" stroke-width="64"/>

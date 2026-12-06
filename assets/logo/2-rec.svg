@@ -1,9 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- Разом: the letter R -->
-  <rect width="512" height="512" rx="112" fill="#16182e"/>
-  <g fill="#2ee6a6" stroke="#2ee6a6" stroke-linecap="round" stroke-linejoin="round" transform="translate(4 -8)">
+  <!-- Разом: the letter R (REC) -->
+  <rect width="512" height="512" rx="112" fill="#111114"/>
+  <g fill="#f4f1ec" stroke="#f4f1ec" stroke-linecap="round" stroke-linejoin="round" transform="translate(-26 -8)">
     <rect x="148" y="104" width="64" height="320" rx="32" stroke="none"/>
     <path d="M180 136 H268 A80 80 0 0 1 268 296 H180" fill="none" stroke-width="64"/>
     <path d="M256 300 L356 408" fill="none" stroke-width="64"/>
   </g>
+  <circle cx="418" cy="398" r="30" fill="#e63946"/>
 </svg>
