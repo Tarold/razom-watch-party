@@ -34,6 +34,25 @@ describe('parseClientMessage', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('accepts a playback speed and rejects an absurd one', () => {
+    const msg = (rate: number) =>
+      JSON.stringify({
+        action: 'video-update',
+        userId: 'u',
+        roomId: '123',
+        payload: {
+          playerState: {
+            playerStatus: 'PLAYING',
+            second: 1,
+            timestamp: 1,
+            rate,
+          },
+        },
+      });
+    expect(parseClientMessage(msg(1.5)).ok).toBe(true);
+    expect(parseClientMessage(msg(100)).ok).toBe(false);
+  });
+
   it('strips unknown settings keys', () => {
     const result = parseClientMessage(
       JSON.stringify({

@@ -89,7 +89,8 @@ export function currentPlayerState(
 ): PlayerState {
   if (state.playerStatus !== 'PLAYING') return state;
   const elapsed = Math.max(0, now - state.timestamp) / 1000;
-  return { ...state, second: state.second + elapsed, timestamp: now };
+  const rate = state.rate ?? 1;
+  return { ...state, second: state.second + elapsed * rate, timestamp: now };
 }
 
 export function canControlPlayback(room: Room, userId: string): boolean {

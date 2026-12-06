@@ -62,6 +62,22 @@ describe('permissions', () => {
   });
 });
 
+describe('currentPlayerState with speed', () => {
+  it('advances a 1.5x video 1.5 seconds per second', () => {
+    const state = {
+      playerStatus: 'PLAYING',
+      second: 10,
+      timestamp: 0,
+      rate: 1.5,
+    };
+    expect(currentPlayerState(state, 4000)).toEqual({
+      ...state,
+      second: 16,
+      timestamp: 4000,
+    });
+  });
+});
+
 describe('sameVideo', () => {
   const page = 'https://site.example/series';
   it('tells episodes on one page apart by media file or player frame', () => {

@@ -15,6 +15,8 @@ export const playerStateSchema = z.object({
   playerStatus: z.string().min(1).max(32), // 'INIT' | 'PAUSE' | 'PLAYING'
   second: z.number().nonnegative(),
   timestamp: z.number(),
+  /** Playback speed (1 = normal); positions advance `rate` seconds per second. */
+  rate: z.number().min(0.0625).max(16).optional(),
 });
 
 export const settingsPatchSchema = z.object({

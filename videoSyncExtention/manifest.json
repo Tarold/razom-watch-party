@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "SyncPlayer",
-  "version": "2.5",
+  "version": "2.6",
   "description": "Synchronize video playback with friends via Context Menu.",
   "permissions": [
     "activeTab",
     "scripting",
     "tabs",
     "storage",
-    "contextMenus"
+    "contextMenus",
+    "tabGroups"
   ],
   "host_permissions": [
     "<all_urls>"

@@ -37,7 +37,8 @@ function serverNow() {
 function extrapolate(state) {
   if (!state || state.playerStatus !== 'PLAYING') return state;
   const elapsed = Math.max(0, serverNow() - state.timestamp) / 1000;
-  return { ...state, second: state.second + elapsed, timestamp: serverNow() };
+  const rate = state.rate || 1;
+  return { ...state, second: state.second + elapsed * rate, timestamp: serverNow() };
 }
 
 function setRoomState(next) {
@@ -70,6 +71,7 @@ function stopKeepAlive() {
 }
 
 function detachVideo(tabId) {
+  if (tabId) ungroupTab(tabId);
   if (!syncFrame || syncFrame.tabId === tabId) {
     syncFrame = null;
     localVideo = null;
@@ -309,6 +311,10 @@ function handleServerMessage(data, resume) {
         onRoomVideoChanged({ joining: false });
       } else if (data.video) {
         setRoomVideo({ ...roomVideo, ...data.video });
+        // The room now names the exact episode: ours may have matched only by page.
+        if (syncFrame && localVideo && !sameVideo(localVideo, roomVideo)) {
+          onRoomVideoChanged({ joining: false });
+        }
       }
       // Our player shows another video: its position means nothing to the room.
       if (suspended) break;
@@ -369,6 +375,7 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
       stopKeepAlive();
       setRoomState(null);
       resetVideoState();
+      ungroupAll();
       // 1. Відключаємо відео
       detachVideo(res.syncedTabId);
       // 2. Очищаємо решту
@@ -707,9 +714,24 @@ async function canControl() {
 }
 
 /** The frame's description plus what only the tab knows: page URL and title. */
+/** Same as content.js pageKey(): keeps ?v= and the like, drops position and tracking. */
+const VOLATILE_PARAMS =
+  /^(t|start|time_continue|si|feature|pp|ab_channel|index|list|fbclid|gclid|utm_.*)$/;
+function pageKey(url) {
+  try {
+    const u = new URL(url);
+    for (const key of [...u.searchParams.keys()]) {
+      if (VOLATILE_PARAMS.test(key)) u.searchParams.delete(key);
+    }
+    return u.origin + u.pathname + u.search;
+  } catch (err) {
+    return url;
+  }
+}
+
 function withPage(info, sender) {
   return {
-    pageUrl: sender.tab.url,
+    pageUrl: pageKey(sender.tab.url),
     frameUrl: sender.frameId === 0 ? null : info.frameUrl || null,
     mediaKey: info.mediaKey || null,
     title: (sender.tab.title || '').slice(0, 300) || null,
@@ -738,8 +760,10 @@ async function onLocalVideo(sender, info, status, explicit) {
   const tabId = sender.tab.id;
   if (syncFrame && syncFrame.tabId !== tabId) {
     chrome.tabs.sendMessage(syncFrame.tabId, { action: 'release-video' }).catch(() => {});
+    ungroupTab(syncFrame.tabId);
   }
   syncFrame = { tabId, frameId: sender.frameId };
+  groupTab(tabId);
   localVideo = video;
   saveLocal();
   chrome.storage.local.set({ videoAttached: true, syncedTabId: tabId });
@@ -752,6 +776,29 @@ async function onLocalVideo(sender, info, status, explicit) {
     cancelAutoOpen();
     setOffer(null);
     if (suspended) setSuspended(false);
+    // Tell the room exactly which episode this is: it may only know the page so far (a room
+    // created from a series page), and joiners need the player frame to get there.
+    const moreSpecific =
+      (video.frameUrl && !roomVideo.frameUrl) || (video.mediaKey && !roomVideo.mediaKey);
+    // A room nobody has played in yet takes our position instead of resetting us to 0.
+    // Only when the user synced it themselves: an automatic attach (joining) never moves the room.
+    const roomPlayer = roomState && roomState.state;
+    const fresh =
+      explicit &&
+      Boolean(status) &&
+      (roomPlayer
+        ? roomPlayer.playerStatus === 'INIT'
+        : lastConnectAction === 'create-room');
+    if ((moreSpecific || fresh) && (await canControl())) {
+      setRoomVideo({ ...roomVideo, ...video });
+      const { roomId, myUserId } = await chrome.storage.local.get(['roomId', 'myUserId']);
+      const payload = { video: roomVideo };
+      if (fresh) {
+        payload.playerState = status;
+        setRoomState({ state: status, videoUrl: roomVideo.pageUrl });
+      }
+      send({ action: 'video-update', roomId, userId: myUserId, payload });
+    }
     requestServerState();
     return;
   }
@@ -856,6 +903,7 @@ async function openRoomVideo(video, replace) {
   }
   if (syncFrame && (!tab || tab.id !== syncFrame.tabId)) {
     chrome.tabs.sendMessage(syncFrame.tabId, { action: 'release-video' }).catch(() => {});
+    ungroupTab(syncFrame.tabId);
     syncFrame = null;
     localVideo = null;
     saveLocal();
@@ -873,6 +921,7 @@ async function openRoomVideo(video, replace) {
     tab = await chrome.tabs.create({ url: video.pageUrl });
   }
   pendingOpen = { tabId: tab.id, until: Date.now() + PENDING_OPEN_MS };
+  groupTab(tab.id);
   if (!navigated) {
     await ensureContentScript(tab.id);
     await sendToFrame(tab.id, 0, { action: 'ensure-frame', frameUrl: video.frameUrl || null });
@@ -951,6 +1000,59 @@ async function onVideoPresent(sender, info) {
     !(await frameHasActiveVideo(syncFrame))
   ) {
     activate();
+  }
+}
+
+// --- Tab group: synced tabs live in a "SyncPlayer <code>" group ---
+
+const GROUP_PREFIX = 'SyncPlayer ';
+
+async function groupTab(tabId) {
+  const { roomId } = await chrome.storage.local.get('roomId');
+  if (!roomId || !chrome.tabGroups) return;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const title = GROUP_PREFIX + roomId;
+    const groups = await chrome.tabGroups.query({ windowId: tab.windowId });
+    const existing = groups.find((g) => g.title === title);
+    if (existing && tab.groupId === existing.id) return;
+    if (existing) {
+      await chrome.tabs.group({ groupId: existing.id, tabIds: [tabId] });
+    } else {
+      const groupId = await chrome.tabs.group({
+        tabIds: [tabId],
+        createProperties: { windowId: tab.windowId },
+      });
+      await chrome.tabGroups.update(groupId, { title, color: 'green' });
+    }
+  } catch (err) {
+    console.log('Tab group:', err.message);
+  }
+}
+
+async function ungroupTab(tabId) {
+  if (!chrome.tabGroups) return;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.groupId < 0) return;
+    const group = await chrome.tabGroups.get(tab.groupId);
+    if (group.title && group.title.startsWith(GROUP_PREFIX)) await chrome.tabs.ungroup(tabId);
+  } catch (err) {
+    // tab or group gone
+  }
+}
+
+async function ungroupAll() {
+  if (!chrome.tabGroups) return;
+  try {
+    const groups = await chrome.tabGroups.query({});
+    for (const group of groups) {
+      if (!group.title || !group.title.startsWith(GROUP_PREFIX)) continue;
+      const tabs = await chrome.tabs.query({ groupId: group.id });
+      if (tabs.length) await chrome.tabs.ungroup(tabs.map((t) => t.id));
+    }
+  } catch (err) {
+    console.log('Tab group:', err.message);
   }
 }
 

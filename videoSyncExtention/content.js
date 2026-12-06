@@ -33,6 +33,10 @@ let roomState = null;
 let driftTimer = null;
 let nudging = false;
 let lastCorrectionSeekAt = 0;
+/** The room's playback speed; drift nudges are relative to it. */
+let baseRate = 1;
+/** The last rate we set ourselves: a ratechange to anything else is the user's choice. */
+let lastSetRate = null;
 
 chrome.storage.local.get('clock', (res) => {
   if (res.clock && typeof res.clock.offset === 'number') {
@@ -51,7 +55,8 @@ function isPlayingStatus(state) {
 /** Where the room is right now, in seconds of video. */
 function expectedPosition(state) {
   if (!isPlayingStatus(state)) return state.second;
-  return state.second + Math.max(0, serverNow() - state.timestamp) / 1000;
+  const rate = state.rate || 1;
+  return state.second + (Math.max(0, serverNow() - state.timestamp) / 1000) * rate;
 }
 
 /** True if a local player event just reflects the room's state, so it is not news. */
@@ -59,6 +64,7 @@ function matchesRoom(status) {
   if (!roomState) return false;
   return (
     isPlayingStatus(status) === isPlayingStatus(roomState) &&
+    Math.abs((status.rate || 1) - (roomState.rate || 1)) < 0.01 &&
     Math.abs(status.second - expectedPosition(roomState)) < ECHO_TOLERANCE_S
   );
 }
@@ -71,13 +77,19 @@ function seekAsRemote(video, second) {
   }, 500);
 }
 
-function setNudge(video, rate) {
-  if (video.playbackRate !== rate) video.playbackRate = rate;
-  nudging = rate !== 1;
+function setRate(video, rate) {
+  lastSetRate = rate;
+  if (Math.abs(video.playbackRate - rate) > 0.001) video.playbackRate = rate;
+}
+
+/** `factor` around the room speed, e.g. 1.05 = 5% faster than the room. */
+function setNudge(video, factor) {
+  setRate(video, Math.round(baseRate * factor * 1000) / 1000);
+  nudging = factor !== 1;
 }
 
 function stopNudge(video) {
-  if (nudging && video) video.playbackRate = 1;
+  if (nudging && video) setRate(video, baseRate);
   nudging = false;
 }
 
@@ -187,7 +199,6 @@ function detachListeners() {
   stopDriftCorrection();
   roomState = null;
   if (activeVideo) {
-    activeVideo.style.border = 'none';
     // activeVideo = null; // Залишаємо його, але знімаємо рамку
     showToast('Відео відключено від синхронізації 🚫');
   }
@@ -317,8 +328,25 @@ function describeVideo(video) {
   };
 }
 
+/** Query parameters that change without changing the video (position, tracking, playlist). */
+const VOLATILE_PARAMS =
+  /^(t|start|time_continue|si|feature|pp|ab_channel|index|list|fbclid|gclid|utm_.*)$/;
+
+/** A page URL that still tells videos apart (YouTube's ?v=) but ignores position/tracking. */
+function pageKey(url) {
+  try {
+    const u = new URL(url, location.href);
+    for (const key of [...u.searchParams.keys()]) {
+      if (VOLATILE_PARAMS.test(key)) u.searchParams.delete(key);
+    }
+    return u.origin + u.pathname + u.search;
+  } catch (err) {
+    return null;
+  }
+}
+
 function keyOf(video) {
-  return mediaKeyOf(video) || stripUrl(location.href);
+  return mediaKeyOf(video) || pageKey(location.href);
 }
 
 /** True while the active player shows the video we synced (not an ad or the next episode). */
@@ -331,12 +359,8 @@ function currentStatus(video) {
     playerStatus: video.paused ? 'PAUSE' : 'PLAYING',
     second: video.currentTime,
     timestamp: serverNow(),
+    rate: baseRate,
   };
-}
-
-function markBorder() {
-  if (!activeVideo) return;
-  activeVideo.style.border = suspended ? '4px solid #f29900' : '4px solid #4CAF50';
 }
 
 /** Tells the service worker about a video here, once per video. */
@@ -374,8 +398,14 @@ function onMediaEvent(event) {
     }
     return;
   }
-  // Ads are short; only a full-length video in our player is a new episode.
-  if (event.type !== 'loadedmetadata' || !(video.duration >= MIN_EPISODE_S)) return;
+  if (event.type !== 'loadedmetadata') return;
+  // Ads in the same player are short: a new media file must be full-length to count. A new
+  // page URL (YouTube's next video, SPA navigation) is a new video whatever its length.
+  if (mediaKeyOf(video) && !(video.duration >= MIN_EPISODE_S)) return;
+  announceChange(video, key);
+}
+
+function announceChange(video, key) {
   attachedKey = key;
   isInitializing = true;
   safeSendMessage({
@@ -384,6 +414,14 @@ function onMediaEvent(event) {
     status: currentStatus(video),
   });
 }
+
+// Single-page sites change the URL without reloading the player: check once a second.
+setInterval(() => {
+  const video = activeVideo;
+  if (!video || mediaKeyOf(video) || video.readyState < 1) return;
+  const key = keyOf(video);
+  if (key !== attachedKey) announceChange(video, key);
+}, 1000);
 document.addEventListener('loadstart', onMediaEvent, true);
 document.addEventListener('loadedmetadata', onMediaEvent, true);
 
@@ -445,10 +483,14 @@ function stopSteering() {
   ensureTarget = null;
 }
 
-// The user picking an episode themselves always wins over steering.
-for (const type of ['pointerdown', 'keydown']) {
-  document.addEventListener(type, (e) => e.isTrusted && stopSteering(), true);
-}
+// The user picking an episode in the playlist themselves wins over steering.
+document.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (e.isTrusted && e.target.closest && e.target.closest('[data-file]')) stopSteering();
+  },
+  true,
+);
 
 function ensureFrame(frameUrl) {
   if (!frameUrl) {
@@ -467,7 +509,7 @@ function ensureFrame(frameUrl) {
     });
   }
   clearTimeout(ensureTimer);
-  ensureTimer = setTimeout(stopSteering, 15000);
+  ensureTimer = setTimeout(stopSteering, 30000);
 }
 
 function showBanner(text, buttons) {
@@ -527,7 +569,6 @@ function showJoinOverlay(video) {
 function releaseVideo() {
   if (!activeVideo) return;
   stopDriftCorrection();
-  activeVideo.style.border = 'none';
   activeVideo = null;
   roomState = null;
   attachedKey = null;
@@ -541,13 +582,11 @@ function attachListeners(video, explicit = true) {
   // Якщо якесь інше відео було активне, відключаємо його (на випадок, якщо користувач змінив відео на сторінці)
   if (activeVideo && activeVideo !== video) {
     stopDriftCorrection();
-    activeVideo.style.border = 'none';
   }
 
   activeVideo = video;
   attachedKey = keyOf(video);
   suspended = false;
-  markBorder();
 
   showToast('Відео знайдено! Перевірка стану кімнати... ⏳');
 
@@ -595,11 +634,7 @@ function attachListeners(video, explicit = true) {
       if (isRemoteUpdate || isInitializing || !activeVideo) return;
       if (suspended || !onAttachedVideo()) return;
 
-      const status = {
-        playerStatus: activeVideo.paused ? 'PAUSE' : 'PLAYING',
-        second: activeVideo.currentTime,
-        timestamp: serverNow(),
-      };
+      const status = currentStatus(activeVideo);
       // Our own drift corrections and remote changes that already match the room are not news.
       if (matchesRoom(status)) return;
       roomState = status;
@@ -613,6 +648,15 @@ function attachListeners(video, explicit = true) {
     video.addEventListener('play', eventHandler);
     video.addEventListener('pause', eventHandler);
     video.addEventListener('seeked', eventHandler);
+    video.addEventListener('ratechange', () => {
+      if (video !== activeVideo) return;
+      if (lastSetRate !== null && Math.abs(video.playbackRate - lastSetRate) < 0.001) return;
+      // Not our nudge: the user picked a speed in the player.
+      baseRate = video.playbackRate;
+      nudging = false;
+      lastSetRate = baseRate;
+      eventHandler({ type: 'ratechange', target: video });
+    });
   }
   startDriftCorrection();
 }
@@ -638,6 +682,9 @@ function applyRemoteStatus(serverState) {
 
   isRemoteUpdate = true;
   roomState = serverState;
+  baseRate = serverState.rate || 1;
+  nudging = false;
+  setRate(activeVideo, baseRate);
 
   // The state was stamped when it was sent: a playing video has moved on since then.
   const target = expectedPosition(serverState);
@@ -686,8 +733,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.action === 'set-suspended') {
     suspended = Boolean(msg.value);
-    markBorder();
-    if (suspended) stopNudge(activeVideo);
+      if (suspended) stopNudge(activeVideo);
     else safeSendMessage({ action: 'request-server-state' });
   }
 

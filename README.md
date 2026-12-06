@@ -18,7 +18,9 @@ The extension is built on Manifest V3. The server is a TypeScript service on Nod
 - **Episodes.** The room knows _which_ video it watches, not just the page: series sites keep one page URL for every episode, so the player frame (`ashdi.vip/vod/<id>`) and the media file (session tokens stripped) identify it.
   - Joining a room opens its video and syncs it; a player in an iframe is switched to the room's episode by clicking the site's own playlist item (`[data-file]`) or by pointing the iframe at it.
   - When someone who may control playback switches episode (or their player autoplays the next one), the room follows them, and everyone else is taken there too. If their own player already switched to the same episode, sync simply continues, without reloading anything.
-  - A member whose player shows another video is **paused** (orange frame): nothing is sent or applied until the room's video is back, by hand or automatically. Ads in the same player are ignored the same way.
+  - A member whose player shows another video is **paused** (popup: "інше відео ⏸"): nothing is sent or applied until the room's video is back, by hand or automatically. Ads in the same player are ignored the same way.
+  - Single-page sites such as YouTube reuse one player: the page URL (with `?v=`, without `t=`, `si=` and tracking) identifies the video, and a URL change is noticed within a second.
+  - Synced tabs are kept in a green **"SyncPlayer <код>"** tab group; leaving the room ungroups them.
   - Settings in the popup: open the room's video on join, open it when the room switches, and open in the current tab or a new one. With auto-open off, a banner on the page and the popup offer it instead.
   - If the browser blocks playback that no click started, a "▶ Натисни, щоб приєднатися" overlay starts it with one click.
 - **Loop-free sync.** Changes that arrive from the server are applied with a short guard window and are tagged with the user who started them, so a remote play or seek is not echoed back. Seeks are applied only when the drift exceeds 0.5 s.
@@ -117,6 +119,7 @@ Free-plan behaviour: the instance sleeps after 15 minutes without traffic and ta
 
 - **Clock sync.** Every 20 s the extension pings the server and estimates the offset to the server clock (NTP-style, keeping the lowest-round-trip sample). Playback events are stamped on the server clock, so network delay is compensated rather than added.
 - **Late joiners.** The server extrapolates the position of a playing video, so someone joining mid-film lands where the room is, not where the last event left it.
+- **Speed.** The player's speed (0.5×, 1.5×, …) is part of the room state; positions are extrapolated at that speed.
 - **Continuous correction.** Once a second each player compares itself to the room's timeline. Drift over 0.1 s is closed by playing up to 10% faster or slower (pitch is preserved); over 1 s, the player jumps. A lagging viewer never drags the others back.
 
 Measured with two Chrome instances against the Docker image: late join, pause, seek and server restart all end within 0.1 s of each other; 1 s of simulated lag is closed to about 0.2 s within 8 s.
