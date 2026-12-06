@@ -731,7 +731,8 @@ function pageKey(url) {
 
 function withPage(info, sender) {
   return {
-    pageUrl: pageKey(sender.tab.url),
+    // The top frame knows better than the tab URL (YouTube's miniplayer is on another page).
+    pageUrl: (sender.frameId === 0 && info.pageUrl) || pageKey(sender.tab.url),
     frameUrl: sender.frameId === 0 ? null : info.frameUrl || null,
     mediaKey: info.mediaKey || null,
     title: (sender.tab.title || '').slice(0, 300) || null,

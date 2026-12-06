@@ -323,6 +323,7 @@ function mediaKeyOf(video) {
 function describeVideo(video) {
   return {
     frameUrl: window === window.top ? null : stripUrl(location.href),
+    pageUrl: window === window.top ? currentPage() : null,
     mediaKey: mediaKeyOf(video),
     duration: Number.isFinite(video.duration) ? video.duration : null,
   };
@@ -345,8 +346,36 @@ function pageKey(url) {
   }
 }
 
+/**
+ * YouTube keeps playing in its miniplayer (the "i" key) while the page URL moves to the home
+ * page, search or a channel: those URLs name no video, so the last watch page still does.
+ */
+const YT_HOST = /(^|\.)youtube\.com$/;
+let lastVideoPage = null;
+
+function namesVideo(url) {
+  try {
+    const u = new URL(url, location.href);
+    if (!YT_HOST.test(u.hostname)) return true;
+    return (
+      (u.pathname === '/watch' && u.searchParams.has('v')) ||
+      /^\/(shorts|live|embed)\/[^/]+/.test(u.pathname)
+    );
+  } catch (err) {
+    return true;
+  }
+}
+
+/** The page that identifies the video playing here (see namesVideo). */
+function currentPage() {
+  if (namesVideo(location.href) || !lastVideoPage) {
+    lastVideoPage = pageKey(location.href);
+  }
+  return lastVideoPage;
+}
+
 function keyOf(video) {
-  return mediaKeyOf(video) || pageKey(location.href);
+  return mediaKeyOf(video) || currentPage();
 }
 
 /** True while the active player shows the video we synced (not an ad or the next episode). */
