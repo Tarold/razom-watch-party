@@ -1,3 +1,10 @@
+// Guard: the service worker may inject this file again into a tab that already has it.
+(() => {
+// After the extension is reloaded, a copy left on the page is orphaned (no chrome.runtime):
+// then a fresh one must take over.
+if (window.__syncPlayerAlive && window.__syncPlayerAlive()) return;
+window.__syncPlayerAlive = () => Boolean(chrome.runtime && chrome.runtime.id);
+
 let activeVideo = null;
 let isRemoteUpdate = false;
 let isInitializing = false;
@@ -190,16 +197,79 @@ function detachListeners() {
 }
 
 // --- Video Selection & Listeners ---
+// Players often cover the <video> with controls, overlays or put it in a shadow root, so the
+// right-click target is rarely the video itself.
+function isVideo(el) {
+  return el && el.tagName === 'VIDEO';
+}
+
+function videoArea(video) {
+  const rect = video.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return 0;
+  const style = getComputedStyle(video);
+  if (style.display === 'none' || style.visibility === 'hidden') return 0;
+  return rect.width * rect.height;
+}
+
+function allVideos(root = document, out = []) {
+  root.querySelectorAll('video').forEach((v) => out.push(v));
+  root.querySelectorAll('*').forEach((el) => {
+    if (el.shadowRoot) allVideos(el.shadowRoot, out);
+  });
+  return out;
+}
+
+/** The largest visible video in this frame, or null. */
+function biggestVideo() {
+  let best = null;
+  let bestArea = 0;
+  for (const video of allVideos()) {
+    const area = videoArea(video);
+    if (area > bestArea) {
+      best = video;
+      bestArea = area;
+    }
+  }
+  return best;
+}
+
+function videoAtPoint(x, y) {
+  for (const el of document.elementsFromPoint(x, y)) {
+    if (isVideo(el)) return el;
+    if (el.shadowRoot && el.shadowRoot.elementsFromPoint) {
+      const inner = el.shadowRoot.elementsFromPoint(x, y).find(isVideo);
+      if (inner) return inner;
+    }
+  }
+  return null;
+}
+
+// Lets the service worker compare frames and pick the one with the main video.
+window.__syncPlayerMeasure = () => {
+  const video = biggestVideo();
+  return video ? videoArea(video) : 0;
+};
+
 document.addEventListener(
   'contextmenu',
   (event) => {
     lastRightClickedVideo =
-      event.target.tagName === 'VIDEO'
-        ? event.target
-        : document.querySelector('video');
+      event.composedPath().find(isVideo) ||
+      videoAtPoint(event.clientX, event.clientY) ||
+      biggestVideo();
   },
   true,
 );
+
+/** Stops syncing quietly: another frame or tab is taking over. */
+function releaseVideo() {
+  if (!activeVideo) return;
+  stopDriftCorrection();
+  activeVideo.style.border = 'none';
+  activeVideo = null;
+  roomState = null;
+  isInitializing = false;
+}
 
 function attachListeners(video) {
   if (!video) return;
@@ -239,7 +309,7 @@ function attachListeners(video) {
   const eventHandler = (event) => {
     // Якщо це оновлення від сервера АБО ми ще не отримали перший стан сервера (isInitializing)
     // АБО activeVideo = null (після detach)
-    if (isRemoteUpdate || isInitializing || !activeVideo) return;
+    if (isRemoteUpdate || isInitializing || event.target !== activeVideo) return;
 
     // Перевіряємо, чи дозволено користувачу змінювати стан відео (перевірка democracy)
     if (roomSettings && !roomSettings.democracy && !isOwner) {
@@ -318,9 +388,24 @@ function applyRemoteStatus(serverState) {
 }
 
 // --- Message Listener ---
-chrome.runtime.onMessage.addListener((msg) => {
-  if (msg.action === 'activate-sync-from-context') {
-    if (lastRightClickedVideo) attachListeners(lastRightClickedVideo);
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.action === 'activate-sync') {
+    // 'context': the video under the right-click; 'auto': the largest one in this frame.
+    const candidate =
+      msg.mode === 'context' && lastRightClickedVideo?.isConnected
+        ? lastRightClickedVideo
+        : biggestVideo();
+    if (candidate) attachListeners(candidate);
+    sendResponse({ found: Boolean(candidate) });
+    return;
+  }
+
+  if (msg.action === 'release-video') {
+    releaseVideo();
+  }
+
+  if (msg.action === 'toast') {
+    showToast(msg.text);
   }
 
   // --- НОВЕ: Обробка відключення ---
@@ -365,3 +450,5 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     }
   }
 });
+
+})();

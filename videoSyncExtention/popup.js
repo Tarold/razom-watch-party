@@ -117,6 +117,19 @@ document.getElementById('chk-democracy').addEventListener('change', (e) => {
   });
 });
 
+document.getElementById('btn-sync-tab').addEventListener('click', async () => {
+  const resultEl = document.getElementById('sync-tab-result');
+  resultEl.textContent = 'Шукаю відео… ⏳';
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab) return;
+  chrome.runtime.sendMessage({ action: 'sync-tab-video', tabId: tab.id }, (res) => {
+    resultEl.textContent =
+      res && res.found
+        ? 'Відео підключено ✅'
+        : 'Відео не знайдено ❌ Запустіть його і спробуйте ще раз.';
+  });
+});
+
 document.getElementById('btn-unsync-video').addEventListener('click', () => {
   if (
     confirm(

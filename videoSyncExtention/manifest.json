@@ -1,9 +1,18 @@
 {
   "manifest_version": 3,
   "name": "SyncPlayer",
-  "version": "2.3",
+  "version": "2.4",
   "description": "Synchronize video playback with friends via Context Menu.",
-  "permissions": ["activeTab", "scripting", "tabs", "storage", "contextMenus"],
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "tabs",
+    "storage",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
   "background": {
     "service_worker": "service_worker.js"
   },
@@ -12,9 +21,22 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
-      "all_frames": true
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "all_frames": true,
+      "match_origin_as_fallback": true
     }
-  ]
+  ],
+  "commands": {
+    "sync-video": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Синхронізувати відео на цій вкладці"
+    }
+  }
 }

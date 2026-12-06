@@ -479,11 +479,115 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
+/**
+ * Content scripts only load into pages opened after the extension was installed or reloaded;
+ * inject into the tab's frames now (content.js ignores a second injection).
+ */
+async function ensureContentScript(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ['content.js'],
+    });
+  } catch (err) {
+    console.log('Cannot inject into this tab:', err.message);
+  }
+}
+
+function sendToFrame(tabId, frameId, message) {
+  return chrome.tabs
+    .sendMessage(tabId, message, { frameId })
+    .catch(() => undefined);
+}
+
+/** The frame showing the largest video, if any. */
+async function frameWithBiggestVideo(tabId) {
+  let results = [];
+  try {
+    results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => (window.__syncPlayerMeasure ? window.__syncPlayerMeasure() : 0),
+    });
+  } catch (err) {
+    return null;
+  }
+  let best = null;
+  for (const r of results) {
+    if (typeof r.result === 'number' && r.result > 0 && (!best || r.result > best.result)) {
+      best = r;
+    }
+  }
+  return best ? best.frameId : null;
+}
+
+/**
+ * Attaches sync to a video in the tab: the right-clicked one if `clickedFrameId` is given and
+ * it has a video, otherwise the largest video across all frames. Returns true if one was found.
+ */
+async function syncVideoInTab(tabId, clickedFrameId) {
+  const { roomId, syncedTabId } = await chrome.storage.local.get([
+    'roomId',
+    'syncedTabId',
+  ]);
+  if (!roomId) {
+    sendToFrame(tabId, 0, {
+      action: 'toast',
+      text: '⚠️ Спочатку створіть кімнату або увійдіть у неї.',
+    });
+    return false;
+  }
+  await ensureContentScript(tabId);
+
+  // Only one video in one frame of one tab follows the room.
+  if (syncedTabId && syncedTabId !== tabId) detachVideo(syncedTabId);
+
+  let frameId = null;
+  if (clickedFrameId !== undefined) {
+    const measured = await frameWithBiggestVideo(tabId);
+    // Prefer the frame that was clicked when it has a video at all.
+    const clickedHasVideo = await chrome.scripting
+      .executeScript({
+        target: { tabId, frameIds: [clickedFrameId] },
+        func: () => (window.__syncPlayerMeasure ? window.__syncPlayerMeasure() : 0),
+      })
+      .then((r) => r[0] && r[0].result > 0)
+      .catch(() => false);
+    frameId = clickedHasVideo ? clickedFrameId : measured;
+  } else {
+    frameId = await frameWithBiggestVideo(tabId);
+  }
+
+  if (frameId === null) {
+    sendToFrame(tabId, 0, {
+      action: 'toast',
+      text: '⚠️ Не знайшов відео на сторінці. Запустіть відео і спробуйте ще раз.',
+    });
+    return false;
+  }
+
+  await chrome.tabs.sendMessage(tabId, { action: 'release-video' }).catch(() => {});
+  const mode = frameId === clickedFrameId ? 'context' : 'auto';
+  const res = await sendToFrame(tabId, frameId, { action: 'activate-sync', mode });
+  return Boolean(res && res.found);
+}
+
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId === 'sync-video-action') {
-    chrome.tabs
-      .sendMessage(tab.id, { action: 'activate-sync-from-context' })
-      .catch(() => console.log('Please refresh page'));
+  if (info.menuItemId === 'sync-video-action' && tab) {
+    syncVideoInTab(tab.id, info.frameId ?? 0);
+  }
+});
+
+// Keyboard shortcut (Alt+Shift+S): for players that replace the right-click menu with their own.
+chrome.commands.onCommand.addListener(async (command) => {
+  if (command !== 'sync-video') return;
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (tab) syncVideoInTab(tab.id);
+});
+
+chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
+  if (req.action === 'sync-tab-video') {
+    syncVideoInTab(req.tabId).then((found) => sendResponse({ found }));
+    return true; // async response
   }
 });
 
