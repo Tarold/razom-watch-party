@@ -1050,9 +1050,16 @@ let syncGroups = {};
 /** Tabs whose group we are changing ourselves: their groupId events are not the user's. */
 const expectedGroupChange = new Set();
 const pendingDetach = new Map();
+/** The last group seen per tab: only a tab leaving OUR group is the user stopping sync. */
+const tabGroupSeen = new Map();
+const retiredGroups = new Set(); // our groups Chrome already removed (tab events may come after)
 
-chrome.storage.local.get('syncGroups', (res) => {
+chrome.storage.local.get('syncGroups', async (res) => {
   syncGroups = res.syncGroups || {};
+  for (const groupId of Object.values(syncGroups)) {
+    const tabs = await chrome.tabs.query({ groupId }).catch(() => []);
+    tabs.forEach((tab) => tabGroupSeen.set(tab.id, groupId));
+  }
 });
 
 function saveGroups() {
@@ -1086,6 +1093,9 @@ async function groupTab(tabId) {
       renderGroups();
       return;
     }
+    // The tab is in someone else's group (the user's, another extension's): leave it there.
+    // Taking it would start a tug of war, and each move back would look like "stop syncing".
+    if (tab.groupId >= 0 && !isOurGroup(tab.groupId)) return;
     expectedGroupChange.add(tabId);
     if (groupId !== undefined) {
       await chrome.tabs.group({ groupId, tabIds: [tabId] });
@@ -1164,22 +1174,29 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 chrome.tabGroups?.onRemoved.addListener((group) => {
   for (const [windowId, groupId] of Object.entries(syncGroups)) {
-    if (groupId === group.id) delete syncGroups[windowId];
+    if (groupId === group.id) {
+      delete syncGroups[windowId];
+      retiredGroups.add(group.id);
+    }
   }
   saveGroups();
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (!('groupId' in changeInfo)) return;
+  const previous = tabGroupSeen.get(tabId);
+  tabGroupSeen.set(tabId, changeInfo.groupId);
   if (expectedGroupChange.has(tabId)) {
     expectedGroupChange.delete(tabId);
     return;
   }
-  onUserGroupChange(tabId, changeInfo.groupId);
+  onUserGroupChange(tabId, changeInfo.groupId, previous);
 });
 
+chrome.tabs.onRemoved.addListener((tabId) => tabGroupSeen.delete(tabId));
+
 /** The user moved a tab into or out of our group. */
-async function onUserGroupChange(tabId, groupId) {
+async function onUserGroupChange(tabId, groupId, previous) {
   const { roomId } = await chrome.storage.local.get('roomId');
   if (!roomId) return;
   if (isOurGroup(groupId)) {
@@ -1190,6 +1207,8 @@ async function onUserGroupChange(tabId, groupId) {
     if (!found) ungroupTab(tabId); // nothing to sync: give the tab back
     return;
   }
+  // Moves between other groups (or out of them) are not about us.
+  if (!isOurGroup(previous) && !retiredGroups.has(previous)) return;
   if (syncFrame && syncFrame.tabId === tabId) {
     // Debounced: moving a tab between windows briefly ungroups it.
     clearTimeout(pendingDetach.get(tabId));
