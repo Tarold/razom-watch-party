@@ -674,6 +674,8 @@ function attachListeners(video, explicit = true) {
     // АБО activeVideo = null (після detach)
     if (isRemoteUpdate || isInitializing || warming || event.target !== activeVideo) return;
     if (suspended || !onAttachedVideo()) return;
+    // A player cancelling our start (and failing its own) must not pause everyone.
+    if (event.type === 'pause' && !playedSinceStart && Date.now() < startingUntil) return;
 
     // Перевіряємо, чи дозволено користувачу змінювати стан відео (перевірка democracy)
     if (roomSettings && !roomSettings.democracy && !isOwner) {
@@ -722,6 +724,9 @@ function attachListeners(video, explicit = true) {
     video.addEventListener('play', eventHandler);
     video.addEventListener('pause', eventHandler);
     video.addEventListener('seeked', eventHandler);
+    video.addEventListener('playing', () => {
+      if (video === activeVideo) playedSinceStart = true;
+    });
     video.addEventListener('ratechange', () => {
       if (video !== activeVideo) return;
       if (lastSetRate !== null && Math.abs(video.playbackRate - lastSetRate) < 0.001) return;
@@ -825,12 +830,112 @@ function showCountdown(video, at) {
 
 function playAsRemote(video) {
   isRemoteUpdate = true;
-  video.play().catch((err) => {
-    if (err && err.name === 'NotAllowedError') showJoinOverlay(video);
-  });
+  startPlayback(video);
   setTimeout(() => {
     isRemoteUpdate = false;
   }, 500);
+}
+
+// --- Making sure a remote "play" really plays ---
+// Players like Playerjs (ashdi.vip on uakino) cancel a play() they did not start (AbortError)
+// and start on their own a moment later; in a tab nobody clicked yet, the browser then blocks
+// that start for its sound. So: check, retry, and if sound is what blocks it, play muted.
+let playWatch = null;
+let startingUntil = 0; // pauses before the video first plays are the player's, not the user's
+let playedSinceStart = false;
+
+function startPlayback(video) {
+  startingUntil = Date.now() + 10000;
+  // Already playing: no 'playing' event will come, and the user's next pause is a real one.
+  playedSinceStart = !video.paused && video.readyState >= 3;
+  video.play().catch((err) => {
+    if (err && err.name === 'NotAllowedError') startMuted(video);
+  });
+  watchPlayback(video, 0);
+}
+
+function shouldBePlaying(video) {
+  return (
+    video === activeVideo &&
+    !suspended &&
+    Boolean(roomState) &&
+    isPlayingStatus(roomState) &&
+    roomState.timestamp <= serverNow()
+  );
+}
+
+function watchPlayback(video, attempt) {
+  clearTimeout(playWatch);
+  playWatch = setTimeout(() => {
+    playWatch = null;
+    if (!shouldBePlaying(video) || !video.paused) return;
+    if (attempt >= 2) {
+      startMuted(video);
+      return;
+    }
+    isRemoteUpdate = true;
+    video.play().catch((err) => {
+      if (err && err.name === 'NotAllowedError') startMuted(video);
+    });
+    setTimeout(() => {
+      isRemoteUpdate = false;
+    }, 500);
+    watchPlayback(video, attempt + 1);
+  }, attempt === 0 ? 3500 : 2000);
+}
+
+/** Muted playback is always allowed: start so, and let one click bring the sound back. */
+function startMuted(video) {
+  clearTimeout(playWatch);
+  if (!shouldBePlaying(video) || (!video.paused && !video.muted)) return;
+  if (!video.paused) {
+    showUnmutePrompt(video);
+    return;
+  }
+  isRemoteUpdate = true;
+  video.muted = true;
+  video
+    .play()
+    .then(() => {
+      showUnmutePrompt(video);
+      // Some players pause it once more: then only a click can start it.
+      setTimeout(() => {
+        if (shouldBePlaying(video) && video.paused) showJoinOverlay(video);
+      }, 2500);
+    })
+    .catch(() => showJoinOverlay(video))
+    .finally(() => {
+      setTimeout(() => {
+        isRemoteUpdate = false;
+      }, 500);
+    });
+}
+
+function showUnmutePrompt(video) {
+  if (document.getElementById('razom-unmute')) return;
+  const pill = document.createElement('div');
+  pill.id = 'razom-unmute';
+  pill.textContent = t('unmutePrompt');
+  pill.style.cssText = `
+    position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 2147483647;
+    padding: 8px 14px; border-radius: 16px; cursor: pointer; white-space: nowrap;
+    background: ${UI.accent}; color: #fff; font: 600 13px Inter, "Segoe UI", Roboto, sans-serif;
+    box-shadow: 0 4px 16px rgba(0,0,0,.45);`;
+  const done = () => {
+    pill.remove();
+    video.removeEventListener('volumechange', onVolume);
+  };
+  const onVolume = () => {
+    if (!video.muted) done(); // unmuted in the player itself
+  };
+  video.addEventListener('volumechange', onVolume);
+  pill.addEventListener('click', (e) => {
+    e.stopPropagation();
+    video.muted = false; // a click in this frame: the browser allows sound now
+    if (video.paused && shouldBePlaying(video)) video.play().catch(() => {});
+    done();
+  });
+  overlayHost().appendChild(pill);
 }
 
 /** Holds the video at `second` and starts it at `at` (server clock), like everyone else. */
@@ -930,10 +1035,7 @@ function applyRemoteStatus(serverState) {
   }
 
   if (serverState.playerStatus === 'PLAYING') {
-    const video = activeVideo;
-    video.play().catch((err) => {
-      if (err && err.name === 'NotAllowedError') showJoinOverlay(video);
-    });
+    startPlayback(activeVideo);
   } else {
     activeVideo.pause();
     warmUp(activeVideo);

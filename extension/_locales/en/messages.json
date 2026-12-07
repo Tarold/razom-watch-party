@@ -157,5 +157,8 @@
   },
   "errInternal": {
     "message": "Server error"
+  },
+  "unmutePrompt": {
+    "message": "🔇 The browser muted it — click for sound"
   }
 }
