@@ -3,14 +3,57 @@
 // After the extension is reloaded, a copy left on the page is orphaned (no chrome.runtime):
 // then a fresh one must take over.
 if (window.__razomAlive && window.__razomAlive()) return;
+// lib/shared.js is listed (and injected) before this file; without it nothing here works.
+if (typeof RazomShared === 'undefined') return;
+const { t, MIN_EPISODE_S } = RazomShared;
 window.__razomAlive = () => Boolean(chrome.runtime && chrome.runtime.id);
 
 let activeVideo = null;
-let isRemoteUpdate = false;
 let isInitializing = false;
 let lastRightClickedVideo = null;
+
+// --- Room membership and rights (cached from chrome.storage.local, kept current below) ---
 let roomSettings = null;
 let isOwner = false;
+let ownerId = null;
+let hosts = [];
+let myUserId; // raw stored value: undefined until the service worker creates it
+let cacheLoaded = false; // until then apply-status reads myUserId from storage itself
+const changedBeforeLoad = new Set(); // keys onChanged already set: newer than the first read
+let inRoom = false; // video detection runs only while we are in a room
+
+// --- Our own changes to the player are not user actions ---
+// Until this time (Date.now()), player events are ours (a remote state being applied).
+let remoteUntil = 0;
+// Remote actions still waiting on an async player call (see holdRemote).
+let remoteHolds = 0;
+
+/** Treats player events in the next `ms` as ours; never shortens a window already set. */
+function markRemote(ms = 500) {
+  remoteUntil = Math.max(remoteUntil, Date.now() + ms);
+}
+
+/**
+ * Treats player events as ours until the returned release() is called, then 500 ms more.
+ * Released by itself after `maxMs` so a call that never settles cannot mute the user forever.
+ */
+function holdRemote(maxMs = 10000) {
+  remoteHolds++;
+  let held = true;
+  const release = (extend = true) => {
+    if (!held) return;
+    held = false;
+    clearTimeout(timer);
+    remoteHolds--;
+    if (extend) markRemote();
+  };
+  const timer = setTimeout(() => release(false), maxMs);
+  return release;
+}
+
+function isRemote() {
+  return remoteHolds > 0 || Date.now() < remoteUntil;
+}
 
 // --- Playback clock ---
 // Room state timestamps are on the server clock; the service worker measures our offset to it.
@@ -38,11 +81,22 @@ let baseRate = 1;
 /** The last rate we set ourselves: a ratechange to anything else is the user's choice. */
 let lastSetRate = null;
 
-chrome.storage.local.get('clock', (res) => {
-  if (res.clock && typeof res.clock.offset === 'number') {
-    clockOffset = res.clock.offset;
-  }
-});
+chrome.storage.local.get(
+  ['clock', 'settings', 'isOwner', 'ownerId', 'hosts', 'myUserId', 'roomId'],
+  (res) => {
+    const fresh = (key) => !changedBeforeLoad.has(key);
+    if (fresh('clock') && res.clock && typeof res.clock.offset === 'number') {
+      clockOffset = res.clock.offset;
+    }
+    if (fresh('settings')) roomSettings = res.settings || { democracy: true };
+    if (fresh('isOwner')) isOwner = res.isOwner || false;
+    if (fresh('ownerId')) ownerId = res.ownerId || null;
+    if (fresh('hosts')) hosts = Array.isArray(res.hosts) ? res.hosts : [];
+    if (fresh('myUserId')) myUserId = res.myUserId;
+    cacheLoaded = true;
+    if (fresh('roomId')) setInRoom(res.roomId, 500);
+  },
+);
 
 function serverNow() {
   return Date.now() + clockOffset;
@@ -70,11 +124,8 @@ function matchesRoom(status) {
 }
 
 function seekAsRemote(video, second) {
-  isRemoteUpdate = true;
+  markRemote();
   video.currentTime = second;
-  setTimeout(() => {
-    isRemoteUpdate = false;
-  }, 500);
 }
 
 function setRate(video, rate) {
@@ -99,7 +150,7 @@ function stopNudge(video) {
  */
 function correctDrift() {
   const video = activeVideo;
-  if (!video || !roomState || isInitializing || isRemoteUpdate) return;
+  if (!video || !roomState || isInitializing || isRemote()) return;
   if (suspended || !onAttachedVideo() || startTimer) {
     stopNudge(video);
     return;
@@ -162,15 +213,6 @@ function safeSendMessage(message) {
   }
 }
 
-/** Text in the browser's language (_locales/uk or en). */
-function t(key, ...subs) {
-  try {
-    return chrome.i18n.getMessage(key, subs) || key;
-  } catch (err) {
-    return key; // the extension was reloaded under this page
-  }
-}
-
 // --- Look: palette "Кіно" (see popup.html) ---
 const UI = {
   bg: 'rgba(17,17,20,.88)',
@@ -223,18 +265,14 @@ function showToast(text) {
   setTimeout(() => pill.remove(), 3000);
 }
 
-// --- НОВЕ: Логіка відключення відео ---
+// --- Detaching ---
 function detachListeners() {
   stopDriftCorrection();
   roomState = null;
+  // Tell the service worker (it clears syncedTabId), only if we had a video: no spam.
   if (activeVideo) {
-    // activeVideo = null; // Залишаємо його, але знімаємо рамку
     showToast(t('toastDetached'));
-  }
-  // Відправляємо Service Worker, що ми відключилися (щоб скинути syncedTabId),
-  // але тільки якщо activeVideo був встановлений, щоб уникнути спаму
-  if (activeVideo) {
-    activeVideo = null; // Очищуємо активне відео після відключення
+    activeVideo = null;
     safeSendMessage({ action: 'video-detached-manual' });
   }
   isInitializing = false;
@@ -306,46 +344,22 @@ document.addEventListener(
 );
 
 // --- Which video is this ---
-/** Shorter videos (ads, trailers) never count as a new episode on their own. */
-const MIN_EPISODE_S = 180;
 let attachedKey = null; // identity of the video we synced; an ad in the same player differs
 let suspended = false; // the service worker says our video is not the room's
 const reportedKeys = new Set();
 const listenedVideos = new WeakSet();
 
+/** Origin + path of `url` resolved against this frame, or null (blob:, data:, unparsable). */
 function stripUrl(url) {
-  if (!url || url.startsWith('blob:') || url.startsWith('data:')) return null;
-  try {
-    const u = new URL(url, location.href);
-    return u.origin + u.pathname;
-  } catch (err) {
-    return null;
-  }
-}
-
-/** Session tokens in media paths (e.g. /hls/AamXi3eRkuBdhA79BA==/) differ between viewers. */
-function isTokenSegment(segment) {
-  if (segment.length < 12 || /[_.\-]/.test(segment)) return false;
-  return (
-    segment.endsWith('=') ||
-    (/[a-z]/.test(segment) && /[A-Z]/.test(segment) && /\d/.test(segment))
-  );
-}
-
-function mediaUrlKey(url) {
-  const base = stripUrl(url);
-  if (!base) return null;
-  const u = new URL(base);
-  const path = u.pathname
-    .split('/')
-    .filter((segment) => !isTokenSegment(segment))
-    .join('/');
-  return u.origin + path;
+  return RazomShared.stripUrl(url, location.href);
 }
 
 function mediaKeyOf(video) {
   const source = video.querySelector && video.querySelector('source[src]');
-  return mediaUrlKey(video.currentSrc || video.src || (source && source.src));
+  return RazomShared.mediaUrlKey(
+    video.currentSrc || video.src || (source && source.src),
+    location.href,
+  );
 }
 
 /** What identifies this video across browsers (the service worker adds page URL and title). */
@@ -356,23 +370,6 @@ function describeVideo(video) {
     mediaKey: mediaKeyOf(video),
     duration: Number.isFinite(video.duration) ? video.duration : null,
   };
-}
-
-/** Query parameters that change without changing the video (position, tracking, playlist). */
-const VOLATILE_PARAMS =
-  /^(t|start|time_continue|si|feature|pp|ab_channel|index|list|fbclid|gclid|utm_.*)$/;
-
-/** A page URL that still tells videos apart (YouTube's ?v=) but ignores position/tracking. */
-function pageKey(url) {
-  try {
-    const u = new URL(url, location.href);
-    for (const key of [...u.searchParams.keys()]) {
-      if (VOLATILE_PARAMS.test(key)) u.searchParams.delete(key);
-    }
-    return u.origin + u.pathname + u.search;
-  } catch (err) {
-    return null;
-  }
 }
 
 /**
@@ -398,7 +395,7 @@ function namesVideo(url) {
 /** The page that identifies the video playing here (see namesVideo). */
 function currentPage() {
   if (namesVideo(location.href) || !lastVideoPage) {
-    lastVideoPage = pageKey(location.href);
+    lastVideoPage = RazomShared.pageKey(location.href, location.href);
   }
   return lastVideoPage;
 }
@@ -445,7 +442,7 @@ function onMediaEvent(event) {
   const video = event.target;
   if (!isVideo(video)) return;
   if (video !== activeVideo) {
-    reportVideo(video);
+    if (inRoom) reportVideo(video);
     return;
   }
   const key = keyOf(video);
@@ -483,15 +480,38 @@ setInterval(() => {
 document.addEventListener('loadstart', onMediaEvent, true);
 document.addEventListener('loadedmetadata', onMediaEvent, true);
 
+// Videos inserted later (players built by scripts) are reported too, but only while we are in
+// a room: outside one, nothing here walks the page or wakes the service worker.
 let reportTimer = null;
-new MutationObserver(() => {
+const reportObserver = new MutationObserver(() => {
   if (reportTimer) return;
   reportTimer = setTimeout(() => {
     reportTimer = null;
-    reportBiggestVideo();
+    if (inRoom) reportBiggestVideo();
   }, 1000);
-}).observe(document.documentElement, { childList: true, subtree: true });
-setTimeout(reportBiggestVideo, 500);
+});
+
+/** Starts or stops video detection; `firstReportMs` delays the first report (page load). */
+function setInRoom(roomId, firstReportMs = 0) {
+  const now = Boolean(roomId);
+  if (now === inRoom) return;
+  inRoom = now;
+  if (inRoom) {
+    reportedKeys.clear();
+    reportObserver.observe(document.documentElement, { childList: true, subtree: true });
+    if (firstReportMs > 0) {
+      setTimeout(() => {
+        if (inRoom) reportBiggestVideo();
+      }, firstReportMs);
+    } else {
+      reportBiggestVideo();
+    }
+  } else {
+    reportObserver.disconnect();
+    clearTimeout(reportTimer);
+    reportTimer = null;
+  }
+}
 
 let ensureTarget = null; // frame URL the page's player should show
 let ensureObserver = null;
@@ -640,7 +660,7 @@ function releaseVideo() {
 function attachListeners(video, explicit = true) {
   if (!video) return;
 
-  // Якщо якесь інше відео було активне, відключаємо його (на випадок, якщо користувач змінив відео на сторінці)
+  // Another video on the page was active: stop correcting it.
   if (activeVideo && activeVideo !== video) {
     stopDriftCorrection();
   }
@@ -651,35 +671,29 @@ function attachListeners(video, explicit = true) {
 
   showToast(t('toastVideoFound'));
 
-  // 1. Реєструємо вкладку та статус (для Service Worker). SW перевірить, чи є кімната.
+  // The service worker checks that we are in a room and registers this frame.
   safeSendMessage({
-    action: 'video-attached-request', // Змінено на "request"
-    url: window.location.href,
+    action: 'video-attached-request',
     info: describeVideo(video),
     status: currentStatus(video),
     explicit,
   });
 
-  // 2. Вмикаємо режим ініціалізації (блокуємо відправку локальних подій)
+  // Local events are not sent until the first server state is applied.
   isInitializing = true;
 
-  // Отримуємо поточні налаштування кімнати
-  chrome.storage.local.get(['settings', 'isOwner'], (res) => {
-    roomSettings = res.settings || { democracy: true };
-    isOwner = res.isOwner || false;
-  });
-
   const eventHandler = (event) => {
-    // Якщо це оновлення від сервера АБО ми ще не отримали перший стан сервера (isInitializing)
-    // АБО activeVideo = null (після detach)
-    if (isRemoteUpdate || isInitializing || warming || event.target !== activeVideo) return;
+    // Our own (remote) change, no server state yet, or not the active video (after detach).
+    if (isRemote() || isInitializing || warming || event.target !== activeVideo) return;
     if (suspended || !onAttachedVideo()) return;
     // A player cancelling our start (and failing its own) must not pause everyone.
     if (event.type === 'pause' && !playedSinceStart && Date.now() < startingUntil) return;
 
-    // Перевіряємо, чи дозволено користувачу змінювати стан відео (перевірка democracy)
-    if (roomSettings && !roomSettings.democracy && !isOwner) {
-      // democracy відключено (false) і користувач не адмін
+    // Without democracy only the owner and hosts control playback (same rule as the server).
+    if (
+      !isOwner &&
+      !RazomShared.canControlPlayback({ settings: roomSettings, ownerId, hosts, userId: myUserId })
+    ) {
       return;
     }
 
@@ -699,7 +713,7 @@ function attachListeners(video, explicit = true) {
     }
 
     setTimeout(() => {
-      if (isRemoteUpdate || isInitializing || !activeVideo) return;
+      if (isRemote() || isInitializing || !activeVideo) return;
       if (suspended || !onAttachedVideo()) return;
 
       if (warming) return;
@@ -718,7 +732,7 @@ function attachListeners(video, explicit = true) {
     }, 100);
   };
 
-  // Додаємо слухачів до активного відео (one set per video element)
+  // One set of listeners per video element.
   if (!listenedVideos.has(video)) {
     listenedVideos.add(video);
     video.addEventListener('play', eventHandler);
@@ -829,11 +843,8 @@ function showCountdown(video, at) {
 }
 
 function playAsRemote(video) {
-  isRemoteUpdate = true;
+  markRemote();
   startPlayback(video);
-  setTimeout(() => {
-    isRemoteUpdate = false;
-  }, 500);
 }
 
 // --- Making sure a remote "play" really plays ---
@@ -873,13 +884,10 @@ function watchPlayback(video, attempt) {
       startMuted(video);
       return;
     }
-    isRemoteUpdate = true;
+    markRemote();
     video.play().catch((err) => {
       if (err && err.name === 'NotAllowedError') startMuted(video);
     });
-    setTimeout(() => {
-      isRemoteUpdate = false;
-    }, 500);
     watchPlayback(video, attempt + 1);
   }, attempt === 0 ? 3500 : 2000);
 }
@@ -892,7 +900,7 @@ function startMuted(video) {
     showUnmutePrompt(video);
     return;
   }
-  isRemoteUpdate = true;
+  const release = holdRemote(); // until play() settles, then 500 ms more
   video.muted = true;
   video
     .play()
@@ -904,11 +912,7 @@ function startMuted(video) {
       }, 2500);
     })
     .catch(() => showJoinOverlay(video))
-    .finally(() => {
-      setTimeout(() => {
-        isRemoteUpdate = false;
-      }, 500);
-    });
+    .finally(() => release());
 }
 
 function showUnmutePrompt(video) {
@@ -941,12 +945,9 @@ function showUnmutePrompt(video) {
 /** Holds the video at `second` and starts it at `at` (server clock), like everyone else. */
 function scheduleStart(video, second, at) {
   cancelScheduledStart();
-  isRemoteUpdate = true;
+  markRemote();
   if (Math.abs(video.currentTime - second) > PAUSED_SEEK_THRESHOLD_S) video.currentTime = second;
   video.pause();
-  setTimeout(() => {
-    isRemoteUpdate = false;
-  }, 500);
   warmUp(video);
   showCountdown(video, at);
   startTimer = setTimeout(() => {
@@ -1000,16 +1001,15 @@ function applyRemoteStatus(serverState) {
     return;
   }
 
-  // 🔥 ВИПРАВЛЕННЯ: Знімаємо блок після першого успішного sync
+  // The first server state applied: local events count from now on.
   if (isInitializing) {
     console.log('Initial sync complete ✅');
     isInitializing = false;
     showToast(t('toastSynced'));
-    // Запитуємо стан сервера після успішного підключення
     safeSendMessage({ action: 'request-server-state' });
   }
 
-  isRemoteUpdate = true;
+  markRemote();
   roomState = serverState;
   baseRate = serverState.rate || 1;
   nudging = false;
@@ -1027,9 +1027,6 @@ function applyRemoteStatus(serverState) {
 
   if (serverState.playerStatus === 'PLAYING' && serverState.timestamp > serverNow() + 30) {
     // A start scheduled for everyone (the room's start delay): wait for it.
-    setTimeout(() => {
-      isRemoteUpdate = false;
-    }, 500);
     scheduleStart(activeVideo, serverState.second, serverState.timestamp);
     return;
   }
@@ -1040,10 +1037,7 @@ function applyRemoteStatus(serverState) {
     activeVideo.pause();
     warmUp(activeVideo);
   }
-
-  setTimeout(() => {
-    isRemoteUpdate = false;
-  }, 500);
+  markRemote(); // the 500 ms window counts from the end of the changes above
 }
 
 // --- Message Listener ---
@@ -1069,7 +1063,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.action === 'set-suspended') {
     suspended = Boolean(msg.value);
-      if (suspended) stopNudge(activeVideo);
+    if (suspended) stopNudge(activeVideo);
     else safeSendMessage({ action: 'request-server-state' });
   }
 
@@ -1097,12 +1091,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     showToast(msg.text);
   }
 
-  // --- НОВЕ: Обробка відключення ---
   if (msg.action === 'detach-video') {
     detachListeners();
   }
 
-  // --- НОВЕ: Обробка помилки (Немає кімнати) ---
+  // The service worker found no room for our video-attached-request.
   if (msg.action === 'sync-failed-no-room') {
     if (activeVideo) {
       detachListeners();
@@ -1111,31 +1104,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'apply-status') {
-    chrome.storage.local.get('myUserId', (res) => {
-      if (msg.initiatorId !== res.myUserId || msg.initiatorId === 'server') {
+    // Our own changes come back from the server: skip them, except the server's own states.
+    const apply = (userId) => {
+      if (msg.initiatorId !== userId || msg.initiatorId === 'server') {
         applyRemoteStatus(msg.status);
       }
-    });
-  }
-
-  // --- НОВЕ: Обновлення налаштувань кімнати ---
-  if (msg.action === 'room-settings-updated') {
-    roomSettings = msg.settings;
-    isOwner = msg.isOwner;
+    };
+    if (cacheLoaded) {
+      apply(myUserId);
+    } else {
+      chrome.storage.local.get('myUserId', (res) => apply(res.myUserId));
+    }
   }
 });
 
-// Слухаємо зміни в chrome.storage для оновлення налаштувань
+// Keeps the cached room settings, rights and membership current.
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === 'local') {
+    if (!cacheLoaded) Object.keys(changes).forEach((key) => changedBeforeLoad.add(key));
     if (changes.settings) {
       roomSettings = changes.settings.newValue || { democracy: true };
     }
     if (changes.isOwner) {
       isOwner = changes.isOwner.newValue || false;
     }
+    if (changes.ownerId) {
+      ownerId = changes.ownerId.newValue || null;
+    }
+    if (changes.hosts) {
+      hosts = Array.isArray(changes.hosts.newValue) ? changes.hosts.newValue : [];
+    }
+    if (changes.myUserId) {
+      myUserId = changes.myUserId.newValue;
+    }
     if (changes.clock && changes.clock.newValue) {
       clockOffset = changes.clock.newValue.offset || 0;
+    }
+    if (changes.roomId) {
+      setInRoom(changes.roomId.newValue);
     }
   }
 });
