@@ -9,6 +9,7 @@ import {
   errorMessage,
 } from '../protocol.js';
 import { KeyedMutex } from './keyed-mutex.js';
+import { signRoomToken, verifyRoomToken } from './room-token.js';
 import {
   type Connection,
   type Room,
@@ -37,6 +38,13 @@ const ROOM_ID_PATTERN = /^\d{3}$/;
 export type RoomServiceOptions = {
   random?: () => number;
   now?: () => number;
+  /**
+   * Signs room tokens (see room-token.ts). Without it no tokens are issued or checked, and a
+   * room is recreated from whatever a reconnecting client claims (the pre-token behaviour).
+   */
+  roomTokenSecret?: string;
+  /** With a secret: refuse to recreate a room for a client that sends no token. */
+  requireRoomToken?: boolean;
 };
 
 /**
@@ -51,6 +59,8 @@ export class RoomService {
   private readonly reserved = new Set<string>();
   private readonly random: () => number;
   private readonly now: () => number;
+  private readonly roomTokenSecret: string | undefined;
+  private readonly requireRoomToken: boolean;
 
   constructor(
     private readonly store: RoomStore,
@@ -59,6 +69,8 @@ export class RoomService {
   ) {
     this.random = options.random ?? Math.random;
     this.now = options.now ?? Date.now;
+    this.roomTokenSecret = options.roomTokenSecret;
+    this.requireRoomToken = options.requireRoomToken ?? false;
   }
 
   get roomCount(): number {
@@ -199,7 +211,7 @@ export class RoomService {
         // Leaving cannot be refused; live state stays authoritative.
         this.logger.error({ err, roomId, userId }, 'Failed to persist leave');
       }
-      if (this.rooms.has(roomId)) broadcast(room, roomMetaMessage(room));
+      if (this.rooms.has(roomId)) broadcast(room, this.metaMessage(room));
     });
   }
 
@@ -274,7 +286,7 @@ export class RoomService {
         }
         room.settings = next;
       }
-      broadcast(room, roomMetaMessage(room));
+      broadcast(room, this.metaMessage(room));
     });
   }
 
@@ -308,8 +320,72 @@ export class RoomService {
       settings: { ...room.settings },
       videoUrl: room.videoUrl,
       video: room.video,
+      ...this.tokenField(room),
     });
-    broadcast(room, roomMetaMessage(room));
+    broadcast(room, this.metaMessage(room));
+  }
+
+  /** The member list and roles, with a token for the current owner and hosts. */
+  private metaMessage(room: Room): ServerMessage {
+    return { ...roomMetaMessage(room), ...this.tokenField(room) };
+  }
+
+  private tokenField(room: Room): { roomToken?: string } {
+    if (!this.roomTokenSecret) return {};
+    return {
+      roomToken: signRoomToken(this.roomTokenSecret, {
+        roomId: room.id,
+        ownerId: room.ownerId,
+        hosts: room.hosts,
+      }),
+    };
+  }
+
+  /**
+   * Whether a client may recreate a room with these owner and hosts: a valid token is always
+   * enough; a wrong one never is; none at all only while tokens are not required (clients
+   * from before tokens existed).
+   */
+  private mayRecreate(
+    roomId: string,
+    userId: string,
+    ownerId: string,
+    hosts: string[],
+    token: string | undefined,
+  ): boolean {
+    if (!this.roomTokenSecret) return true;
+    if (token === undefined) {
+      if (this.requireRoomToken) {
+        this.logger.warn(
+          { roomId, userId },
+          'Refused to recreate room: no room token',
+        );
+        return false;
+      }
+      this.logger.info(
+        { roomId, userId },
+        'Recreating room without a room token (older client)',
+      );
+      return true;
+    }
+    if (
+      verifyRoomToken(this.roomTokenSecret, token, { roomId, ownerId, hosts })
+    )
+      return true;
+    if (!this.requireRoomToken) {
+      // Refusing here adds no protection while a client may simply send no token, and it
+      // would lose the room for honest clients whose token predates a secret change.
+      this.logger.info(
+        { roomId, userId },
+        'Recreating room with an invalid room token (tokens not required)',
+      );
+      return true;
+    }
+    this.logger.warn(
+      { roomId, userId },
+      'Refused to recreate room: invalid room token',
+    );
+    return false;
   }
 
   private async restoreRoom(roomId: string): Promise<Room | null> {
@@ -344,8 +420,10 @@ export class RoomService {
     const ownerId = restore.ownerId ?? userId;
     const hosts = [
       ownerId,
-      ...(restore.hosts ?? []).filter((id) => id !== ownerId),
+      ...new Set((restore.hosts ?? []).filter((id) => id !== ownerId)),
     ];
+    if (!this.mayRecreate(roomId, userId, ownerId, hosts, restore.roomToken))
+      return null;
     const room: Room = {
       id: roomId,
       name: restore.roomName ?? randomRoomName(this.random),

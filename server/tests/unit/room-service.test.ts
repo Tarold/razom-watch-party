@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ERRORS, RoomService } from '../../src/domain/room-service.js';
+import { signRoomToken, verifyRoomToken } from '../../src/domain/room-token.js';
 import { MemoryRoomStore } from '../../src/persistence/memory-store.js';
 import type { RoomStore } from '../../src/persistence/room-store.js';
 import { FakeConnection, sequence, silentLogger } from '../helpers.js';
@@ -534,6 +535,254 @@ describe('RoomService', () => {
     it('still reports a missing room when no restore data is sent', async () => {
       const bob = new FakeConnection();
       expect(await service.joinRoom('777', 'bob', bob)).toBeNull();
+    });
+  });
+  describe('room tokens', () => {
+    const SECRET = 'unit-test-room-token-secret';
+    const restore = {
+      roomName: '🍿🎬🚀',
+      ownerId: 'alice',
+      hosts: ['alice', 'carol'],
+      settings: { democracy: false },
+      videoUrl: 'https://v.example/film',
+      playerState: { playerStatus: 'PLAYING', second: 300, timestamp: NOW },
+    };
+    const validToken = signRoomToken(SECRET, {
+      roomId: '777',
+      ownerId: 'alice',
+      hosts: ['alice', 'carol'],
+    });
+
+    function withTokens(requireRoomToken = false) {
+      return new RoomService(new MemoryRoomStore(), silentLogger, {
+        random: sequence(0.5, 0, 0.1, 0.2),
+        now: () => NOW,
+        roomTokenSecret: SECRET,
+        requireRoomToken,
+      });
+    }
+
+    function expectRoomNotFound(connection: FakeConnection) {
+      expect(connection.messages).toEqual([
+        { action: 'error', message: ERRORS.roomNotFound, code: 'roomNotFound' },
+      ]);
+    }
+
+    it('sends no token without a secret', async () => {
+      const alice = new FakeConnection();
+      await service.createRoom('alice', alice, undefined);
+      expect(alice.ofType('joined')[0]).not.toHaveProperty('roomToken');
+      expect(alice.ofType('room-meta-update')[0]).not.toHaveProperty(
+        'roomToken',
+      );
+    });
+
+    it('sends a token attesting owner and hosts in joined and room-meta-update', async () => {
+      const tokens = withTokens();
+      const alice = new FakeConnection();
+      const room = await tokens.createRoom('alice', alice, undefined);
+      if (!room) throw new Error('room not created');
+      const bob = new FakeConnection();
+      await tokens.joinRoom(room.id, 'bob', bob);
+
+      const claims = { roomId: room.id, ownerId: 'alice', hosts: ['alice'] };
+      const joined = bob.ofType('joined')[0];
+      const meta = [
+        ...alice.ofType('room-meta-update'),
+        ...bob.ofType('room-meta-update'),
+      ];
+      expect(meta).toHaveLength(3);
+      for (const message of [joined, ...meta]) {
+        expect(message?.roomToken).toEqual(expect.any(String));
+        expect(verifyRoomToken(SECRET, message?.roomToken ?? '', claims)).toBe(
+          true,
+        );
+      }
+    });
+
+    it('issues a new valid token when ownership is transferred', async () => {
+      const tokens = withTokens();
+      const alice = new FakeConnection();
+      const room = await tokens.createRoom('alice', alice, undefined);
+      if (!room) throw new Error('room not created');
+      const bob = new FakeConnection();
+      await tokens.joinRoom(room.id, 'bob', bob);
+      const before = bob.ofType('room-meta-update').at(-1)?.roomToken;
+      bob.clear();
+
+      await tokens.leaveRoom(room.id, 'alice');
+
+      const meta = bob.ofType('room-meta-update');
+      expect(meta).toHaveLength(1);
+      expect(meta[0]).toMatchObject({
+        ownerId: 'bob',
+        hosts: ['alice', 'bob'],
+      });
+      const after = meta[0]?.roomToken ?? '';
+      expect(after).not.toBe(before);
+      expect(
+        verifyRoomToken(SECRET, after, {
+          roomId: room.id,
+          ownerId: 'bob',
+          hosts: ['alice', 'bob'],
+        }),
+      ).toBe(true);
+    });
+
+    it('a token from a live room recreates it after a restart', async () => {
+      const store = new MemoryRoomStore();
+      const before = new RoomService(store, silentLogger, {
+        random: sequence(0.5),
+        roomTokenSecret: SECRET,
+      });
+      const alice = new FakeConnection();
+      const room = await before.createRoom('alice', alice, undefined);
+      if (!room) throw new Error('room not created');
+      const roomToken = alice.ofType('joined')[0]?.roomToken;
+
+      const restarted = withTokens(true);
+      const again = new FakeConnection();
+      const recreated = await restarted.joinRoom(room.id, 'alice', again, {
+        ownerId: 'alice',
+        hosts: ['alice'],
+        ...(roomToken ? { roomToken } : {}),
+      });
+      expect(recreated).toMatchObject({ id: room.id, ownerId: 'alice' });
+      expect(again.ofType('joined')[0]).toMatchObject({ isOwner: true });
+    });
+
+    for (const requireRoomToken of [false, true]) {
+      describe(`with REQUIRE_ROOM_TOKEN=${String(requireRoomToken)}`, () => {
+        it('recreates a room from a valid token', async () => {
+          const tokens = withTokens(requireRoomToken);
+          const bob = new FakeConnection();
+          const room = await tokens.joinRoom('777', 'bob', bob, {
+            ...restore,
+            hosts: ['carol', 'alice'],
+            roomToken: validToken,
+          });
+          expect(room).toMatchObject({
+            id: '777',
+            ownerId: 'alice',
+            hosts: ['alice', 'carol'],
+          });
+          expect(bob.ofType('joined')[0]).toMatchObject({ isOwner: false });
+        });
+
+        // Without REQUIRE_ROOM_TOKEN a bad token counts as none (see below).
+        it.runIf(requireRoomToken)(
+          'refuses a token that does not match the claimed owner',
+          async () => {
+            const tokens = withTokens(requireRoomToken);
+            const bob = new FakeConnection();
+            expect(
+              await tokens.joinRoom('777', 'bob', bob, {
+                ...restore,
+                ownerId: 'bob',
+                roomToken: validToken,
+              }),
+            ).toBeNull();
+            expectRoomNotFound(bob);
+            expect(tokens.getRoom('777')).toBeUndefined();
+          },
+        );
+
+        // Without REQUIRE_ROOM_TOKEN a bad token counts as none (see below).
+        it.runIf(requireRoomToken)(
+          'refuses a token that does not match the claimed hosts or room',
+          async () => {
+            const tokens = withTokens(requireRoomToken);
+            const bob = new FakeConnection();
+            expect(
+              await tokens.joinRoom('777', 'bob', bob, {
+                ...restore,
+                hosts: ['alice', 'carol', 'bob'],
+                roomToken: validToken,
+              }),
+            ).toBeNull();
+            expect(
+              await tokens.joinRoom('778', 'bob', bob, {
+                ...restore,
+                roomToken: validToken,
+              }),
+            ).toBeNull();
+            expect(bob.ofType('error')).toHaveLength(2);
+            expect(tokens.roomCount).toBe(0);
+          },
+        );
+
+        // Without REQUIRE_ROOM_TOKEN a bad token counts as none (see below).
+        it.runIf(requireRoomToken)(
+          'refuses a missing owner claim unless the token is for the joining user',
+          async () => {
+            const tokens = withTokens(requireRoomToken);
+            const bob = new FakeConnection();
+            expect(
+              await tokens.joinRoom('777', 'bob', bob, {
+                ...restore,
+                ownerId: undefined,
+                roomToken: validToken,
+              }),
+            ).toBeNull();
+            expectRoomNotFound(bob);
+          },
+        );
+
+        it.runIf(!requireRoomToken)(
+          'treats an invalid token like a missing one (secret changed, older token)',
+          async () => {
+            const tokens = withTokens(requireRoomToken);
+            const bob = new FakeConnection();
+            const room = await tokens.joinRoom('777', 'bob', bob, {
+              ...restore,
+              roomToken: 'x'.repeat(43),
+            });
+            expect(room).toMatchObject({ id: '777', ownerId: 'alice' });
+          },
+        );
+
+        it(
+          requireRoomToken
+            ? 'refuses to recreate a room without a token'
+            : 'recreates a room without a token, as before tokens',
+          async () => {
+            const tokens = withTokens(requireRoomToken);
+            const bob = new FakeConnection();
+            const room = await tokens.joinRoom('777', 'bob', bob, restore);
+            if (requireRoomToken) {
+              expect(room).toBeNull();
+              expectRoomNotFound(bob);
+            } else {
+              expect(room).toMatchObject({ id: '777', ownerId: 'alice' });
+            }
+          },
+        );
+      });
+    }
+
+    it('never needs a token to join a live room or one restored from storage', async () => {
+      const store = new MemoryRoomStore();
+      const tokens = new RoomService(store, silentLogger, {
+        random: sequence(0.5),
+        roomTokenSecret: SECRET,
+        requireRoomToken: true,
+      });
+      const alice = new FakeConnection();
+      const room = await tokens.createRoom('alice', alice, undefined);
+      if (!room) throw new Error('room not created');
+      expect(await tokens.joinRoom(room.id, 'bob', new FakeConnection())).toBe(
+        room,
+      );
+
+      const restarted = new RoomService(store, silentLogger, {
+        roomTokenSecret: SECRET,
+        requireRoomToken: true,
+      });
+      expect(
+        await restarted.joinRoom(room.id, 'bob', new FakeConnection(), {
+          ownerId: 'bob',
+        }),
+      ).toMatchObject({ ownerId: 'alice' });
     });
   });
 });

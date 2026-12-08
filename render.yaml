@@ -17,3 +17,9 @@ services:
       # reconnects and recreates its room from what it remembers.
       - key: LOG_LEVEL
         value: info
+      # Signs room tokens, which prove who owns a room when a client recreates it after a
+      # restart. Render generates a random value once and keeps it across deploys/restarts.
+      - key: ROOM_TOKEN_SECRET
+        generateValue: true
+      # REQUIRE_ROOM_TOKEN is left unset (false), so extensions older than the one that sends
+      # room tokens can still recreate their rooms. Set it to true once nobody uses them.

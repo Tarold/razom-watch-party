@@ -45,7 +45,16 @@ export async function startApp(config: Config, logger: Logger): Promise<App> {
     logger.warn('DATABASE_URL is not set: rooms are kept in memory only');
   }
 
-  const service = new RoomService(store, logger);
+  // No secret, no tokens: a random one would make every token invalid after a restart,
+  // which is exactly when a client needs it to recreate its room.
+  const roomTokenSecret = config.roomTokenSecret;
+  if (!roomTokenSecret) {
+    logger.warn('ROOM_TOKEN_SECRET is not set: room tokens are off');
+  }
+  const service = new RoomService(store, logger, {
+    ...(roomTokenSecret ? { roomTokenSecret } : {}),
+    requireRoomToken: config.requireRoomToken,
+  });
   const server = createSyncServer({
     service,
     logger,

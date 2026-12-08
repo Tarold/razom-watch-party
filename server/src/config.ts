@@ -24,6 +24,13 @@ const envSchema = z.object({
   /** Persisted rooms with no activity for this long are pruned on startup. */
   ROOM_IDLE_TTL_HOURS: z.coerce.number().positive().default(24),
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
+  /**
+   * Signs room tokens (owner/hosts attestations used to recreate rooms after a restart). If
+   * unset, tokens are off and rooms are recreated from what clients claim, as before tokens.
+   */
+  ROOM_TOKEN_SECRET: z.string().min(16).optional(),
+  /** Refuse to recreate a room without a valid room token (pre-token extensions). Needs a secret. */
+  REQUIRE_ROOM_TOKEN: booleanFromEnv.default(false),
 });
 
 export type Config = {
@@ -34,6 +41,8 @@ export type Config = {
   migrateOnStart: boolean;
   roomIdleTtlMs: number;
   logLevel: (typeof LOG_LEVELS)[number];
+  roomTokenSecret: string | undefined;
+  requireRoomToken: boolean;
 };
 
 const MS_PER_HOUR = 60 * 60 * 1000;
@@ -48,6 +57,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`Invalid environment:\n${z.prettifyError(result.error)}`);
   }
   const parsed = result.data;
+  if (parsed.REQUIRE_ROOM_TOKEN && !parsed.ROOM_TOKEN_SECRET) {
+    throw new Error(
+      'Invalid environment:\nREQUIRE_ROOM_TOKEN needs ROOM_TOKEN_SECRET (tokens are off without it)',
+    );
+  }
   return {
     host: parsed.HOST,
     port: parsed.PORT,
@@ -56,5 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     migrateOnStart: parsed.MIGRATE_ON_START,
     roomIdleTtlMs: parsed.ROOM_IDLE_TTL_HOURS * MS_PER_HOUR,
     logLevel: parsed.LOG_LEVEL,
+    roomTokenSecret: parsed.ROOM_TOKEN_SECRET,
+    requireRoomToken: parsed.REQUIRE_ROOM_TOKEN,
   };
 }

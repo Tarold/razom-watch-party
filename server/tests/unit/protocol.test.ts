@@ -126,9 +126,22 @@ describe('parseClientMessage', () => {
           ownerId: 'u2',
           settings: { democracy: false },
           playerState: { playerStatus: 'PAUSE', second: 4, timestamp: 1 },
+          roomToken: 'abc_-123',
         },
       }),
     );
     expect(join.ok).toBe(true);
+  });
+
+  it('rejects an oversized room token', () => {
+    const join = parseClientMessage(
+      JSON.stringify({
+        action: 'join-room',
+        userId: 'u1',
+        roomId: '555',
+        restore: { roomToken: 't'.repeat(201) },
+      }),
+    );
+    expect(join.ok).toBe(false);
   });
 });

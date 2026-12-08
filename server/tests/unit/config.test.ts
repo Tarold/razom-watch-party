@@ -11,7 +11,27 @@ describe('loadConfig', () => {
       migrateOnStart: true,
       roomIdleTtlMs: 24 * 60 * 60 * 1000,
       logLevel: 'info',
+      roomTokenSecret: undefined,
+      requireRoomToken: false,
     });
+  });
+
+  it('reads the room token settings', () => {
+    expect(
+      loadConfig({
+        ROOM_TOKEN_SECRET: '0123456789abcdef',
+        REQUIRE_ROOM_TOKEN: 'true',
+      }),
+    ).toMatchObject({
+      roomTokenSecret: '0123456789abcdef',
+      requireRoomToken: true,
+    });
+    expect(loadConfig({ REQUIRE_ROOM_TOKEN: '0' }).requireRoomToken).toBe(
+      false,
+    );
+    expect(
+      loadConfig({ ROOM_TOKEN_SECRET: '' }).roomTokenSecret,
+    ).toBeUndefined();
   });
 
   it('reads values from the environment', () => {
@@ -42,5 +62,14 @@ describe('loadConfig', () => {
   it('rejects invalid values', () => {
     expect(() => loadConfig({ PORT: 'abc' })).toThrow(/PORT/);
     expect(() => loadConfig({ LOG_LEVEL: 'loud' })).toThrow(/LOG_LEVEL/);
+    expect(() => loadConfig({ ROOM_TOKEN_SECRET: 'short' })).toThrow(
+      /ROOM_TOKEN_SECRET/,
+    );
+    expect(() => loadConfig({ REQUIRE_ROOM_TOKEN: 'yes' })).toThrow(
+      /REQUIRE_ROOM_TOKEN/,
+    );
+    expect(() => loadConfig({ REQUIRE_ROOM_TOKEN: 'true' })).toThrow(
+      /needs ROOM_TOKEN_SECRET/,
+    );
   });
 });

@@ -89,6 +89,8 @@ Without `DATABASE_URL` the server still runs, but keeps rooms in memory only.
 | `MIGRATE_ON_START`    | `true`             | Apply pending migrations at startup (`npm run migrate` does it on demand) |
 | `ROOM_IDLE_TTL_HOURS` | `24`               | Persisted rooms idle for longer than this are pruned at startup           |
 | `LOG_LEVEL`           | `info`             | pino log level                                                            |
+| `ROOM_TOKEN_SECRET`   | unset (tokens off) | Signs room tokens (proof of room ownership after a restart). 16+ chars    |
+| `REQUIRE_ROOM_TOKEN`  | `false`            | Recreate rooms only with a valid token (old extensions can't); needs secret |
 
 **2. Load the extension:**
 

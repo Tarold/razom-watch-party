@@ -3,6 +3,7 @@
  * Message names and shapes must stay backwards compatible with the published extension.
  */
 import { z } from 'zod';
+import { MAX_ROOM_TOKEN_LENGTH } from './domain/room-token.js';
 
 const MAX_ID_LENGTH = 50; // users.id / rooms.owner_id are VARCHAR(50)
 const MAX_URL_LENGTH = 4096;
@@ -48,6 +49,11 @@ export const roomRestoreSchema = z.object({
   videoUrl: urlSchema.nullish(),
   video: videoInfoSchema.nullish(),
   playerState: playerStateSchema.optional(),
+  /**
+   * The last `roomToken` the server sent (newer clients). It proves `ownerId`/`hosts`, so a
+   * client cannot make itself owner by recreating a room; see domain/room-token.ts.
+   */
+  roomToken: z.string().min(1).max(MAX_ROOM_TOKEN_LENGTH).optional(),
 });
 
 const base = { userId: userIdSchema };
@@ -115,6 +121,8 @@ export type ServerMessage =
       settings: RoomSettings;
       videoUrl: string | null;
       video: VideoInfo | null;
+      /** Signed owner/hosts attestation to send back in `restore.roomToken` (newer clients). */
+      roomToken?: string;
     }
   | {
       action: 'sync-video';
@@ -133,6 +141,8 @@ export type ServerMessage =
       ownerId: string;
       hosts: string[];
       settings: RoomSettings;
+      /** Recomputed on every change of owner or hosts; replaces the previous one. */
+      roomToken?: string;
     }
   | {
       action: 'error';
