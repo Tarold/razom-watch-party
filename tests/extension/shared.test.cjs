@@ -1,4 +1,4 @@
-// Run: node --test tests/extension
+// Run: node --test tests/extension/*.test.cjs
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');

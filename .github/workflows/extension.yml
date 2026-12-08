@@ -26,4 +26,4 @@ jobs:
       - name: Manifest is valid JSON
         run: node -e "JSON.parse(require('fs').readFileSync('extension/manifest.json','utf8'))"
       - name: Unit tests
-        run: node --test tests/extension
+        run: node --test tests/extension/*.test.cjs
