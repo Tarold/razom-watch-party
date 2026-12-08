@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_appName__",
-  "version": "2.9.0",
+  "version": "2.10.0",
   "default_locale": "en",
   "description": "__MSG_appDesc__",
   "icons": {
@@ -40,6 +40,9 @@
       ],
       "js": [
         "lib/shared.js",
+        "content/overlays.js",
+        "content/detect.js",
+        "content/steer.js",
         "content.js"
       ],
       "all_frames": true,

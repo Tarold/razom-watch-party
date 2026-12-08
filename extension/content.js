@@ -5,7 +5,23 @@
 if (window.__razomAlive && window.__razomAlive()) return;
 // lib/shared.js is listed (and injected) before this file; without it nothing here works.
 if (typeof RazomShared === 'undefined') return;
+// content/*.js are listed (and injected) before this file too: overlays, video detection, steering.
+const RC = typeof RazomContent === 'undefined' ? null : RazomContent;
+if (!RC || !RC.overlays || !RC.detect || !RC.steer) return;
 const { t, MIN_EPISODE_S } = RazomShared;
+const overlays = RC.overlays;
+const { showToast } = overlays;
+const {
+  isVideo,
+  videoArea,
+  allVideos,
+  biggestVideo,
+  videoAtPoint,
+  mediaKeyOf,
+  describeVideo,
+  keyOf,
+} = RC.detect;
+const { ensureFrame } = RC.steer;
 window.__razomAlive = () => Boolean(chrome.runtime && chrome.runtime.id);
 
 let activeVideo = null;
@@ -213,57 +229,7 @@ function safeSendMessage(message) {
   }
 }
 
-// --- Look: palette "Кіно" (see popup.html) ---
-const UI = {
-  bg: 'rgba(17,17,20,.88)',
-  text: '#f4f1ec',
-  accent: '#e63946',
-  soft: '#ff8e8e',
-  ok: '#3ddc84',
-  warn: '#e8a33d',
-  font: '12px Inter, "Segoe UI", Roboto, sans-serif',
-};
-
-/** Where our overlays go: in fullscreen only the fullscreen element is drawn. */
-function overlayHost() {
-  return document.fullscreenElement || document.body || document.documentElement;
-}
-
-/** A small pill in the top right corner; the emoji in the text picks the colour of its dot. */
-function showToast(text) {
-  const kinds = [
-    [/✅/, UI.ok],
-    [/⏳|⏸/, UI.warn],
-    [/⚠️|❌|🚫/, UI.accent],
-  ];
-  const colour = (kinds.find(([re]) => re.test(text)) || [null, UI.soft])[1];
-  const clean = text.replace(/\s*(✅|⏳|⏸|⚠️|❌|🚫|🔄|🎬)\s*/gu, ' ').trim();
-
-  let stack = document.getElementById('razom-toasts');
-  if (!stack) {
-    stack = document.createElement('div');
-    stack.id = 'razom-toasts';
-    stack.style.cssText = `
-      position: fixed; top: 12px; right: 12px; z-index: 2147483647; pointer-events: none;
-      display: flex; flex-direction: column; align-items: flex-end; gap: 5px;`;
-  }
-  if (stack.parentNode !== overlayHost()) overlayHost().appendChild(stack);
-
-  const pill = document.createElement('div');
-  pill.className = 'toast-notification';
-  pill.style.cssText = `
-    display: flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 14px;
-    background: ${UI.bg}; color: ${UI.text}; font: ${UI.font}; max-width: 360px;
-    box-shadow: 0 4px 14px rgba(0,0,0,.35); transition: opacity .3s;`;
-  const dot = document.createElement('span');
-  dot.style.cssText = `width: 7px; height: 7px; border-radius: 50%; flex: none; background: ${colour};`;
-  const label = document.createElement('span');
-  label.textContent = clean;
-  pill.append(dot, label);
-  stack.appendChild(pill);
-  setTimeout(() => (pill.style.opacity = '0'), 2700);
-  setTimeout(() => pill.remove(), 3000);
-}
+// Toasts, banner, join overlay, unmute prompt and countdown: content/overlays.js.
 
 // --- Detaching ---
 function detachListeners() {
@@ -279,52 +245,7 @@ function detachListeners() {
 }
 
 // --- Video Selection & Listeners ---
-// Players often cover the <video> with controls, overlays or put it in a shadow root, so the
-// right-click target is rarely the video itself.
-function isVideo(el) {
-  return el && el.tagName === 'VIDEO';
-}
-
-function videoArea(video) {
-  const rect = video.getBoundingClientRect();
-  if (rect.width < 2 || rect.height < 2) return 0;
-  const style = getComputedStyle(video);
-  if (style.display === 'none' || style.visibility === 'hidden') return 0;
-  return rect.width * rect.height;
-}
-
-function allVideos(root = document, out = []) {
-  root.querySelectorAll('video').forEach((v) => out.push(v));
-  root.querySelectorAll('*').forEach((el) => {
-    if (el.shadowRoot) allVideos(el.shadowRoot, out);
-  });
-  return out;
-}
-
-/** The largest visible video in this frame, or null. */
-function biggestVideo() {
-  let best = null;
-  let bestArea = 0;
-  for (const video of allVideos()) {
-    const area = videoArea(video);
-    if (area > bestArea) {
-      best = video;
-      bestArea = area;
-    }
-  }
-  return best;
-}
-
-function videoAtPoint(x, y) {
-  for (const el of document.elementsFromPoint(x, y)) {
-    if (isVideo(el)) return el;
-    if (el.shadowRoot && el.shadowRoot.elementsFromPoint) {
-      const inner = el.shadowRoot.elementsFromPoint(x, y).find(isVideo);
-      if (inner) return inner;
-    }
-  }
-  return null;
-}
+// Finding videos (isVideo, biggestVideo, videoAtPoint...): content/detect.js.
 
 // Lets the service worker compare frames and pick the one with the main video.
 window.__razomMeasure = () => {
@@ -349,60 +270,7 @@ let suspended = false; // the service worker says our video is not the room's
 const reportedKeys = new Set();
 const listenedVideos = new WeakSet();
 
-/** Origin + path of `url` resolved against this frame, or null (blob:, data:, unparsable). */
-function stripUrl(url) {
-  return RazomShared.stripUrl(url, location.href);
-}
-
-function mediaKeyOf(video) {
-  const source = video.querySelector && video.querySelector('source[src]');
-  return RazomShared.mediaUrlKey(
-    video.currentSrc || video.src || (source && source.src),
-    location.href,
-  );
-}
-
-/** What identifies this video across browsers (the service worker adds page URL and title). */
-function describeVideo(video) {
-  return {
-    frameUrl: window === window.top ? null : stripUrl(location.href),
-    pageUrl: window === window.top ? currentPage() : null,
-    mediaKey: mediaKeyOf(video),
-    duration: Number.isFinite(video.duration) ? video.duration : null,
-  };
-}
-
-/**
- * YouTube keeps playing in its miniplayer (the "i" key) while the page URL moves to the home
- * page, search or a channel: those URLs name no video, so the last watch page still does.
- */
-const YT_HOST = /(^|\.)youtube\.com$/;
-let lastVideoPage = null;
-
-function namesVideo(url) {
-  try {
-    const u = new URL(url, location.href);
-    if (!YT_HOST.test(u.hostname)) return true;
-    return (
-      (u.pathname === '/watch' && u.searchParams.has('v')) ||
-      /^\/(shorts|live|embed)\/[^/]+/.test(u.pathname)
-    );
-  } catch (err) {
-    return true;
-  }
-}
-
-/** The page that identifies the video playing here (see namesVideo). */
-function currentPage() {
-  if (namesVideo(location.href) || !lastVideoPage) {
-    lastVideoPage = RazomShared.pageKey(location.href, location.href);
-  }
-  return lastVideoPage;
-}
-
-function keyOf(video) {
-  return mediaKeyOf(video) || currentPage();
-}
+// What identifies a video (mediaKeyOf, describeVideo, keyOf...): content/detect.js.
 
 /** True while the active player shows the video we synced (not an ad or the next episode). */
 function onAttachedVideo() {
@@ -513,137 +381,21 @@ function setInRoom(roomId, firstReportMs = 0) {
   }
 }
 
-let ensureTarget = null; // frame URL the page's player should show
-let ensureObserver = null;
-let ensureTimer = null;
-
-/** Points the player iframe at ensureTarget; true once it shows it. */
-function steerFrame() {
-  if (!ensureTarget) return true;
-  let origin;
-  try {
-    origin = new URL(ensureTarget).origin;
-  } catch (err) {
-    return true;
-  }
-  const frames = [...document.querySelectorAll('iframe')].filter((f) => {
-    try {
-      return Boolean(f.getAttribute('src')) && new URL(f.src, location.href).origin === origin;
-    } catch (err) {
-      return false;
-    }
-  });
-  if (frames.length === 0) return false;
-  if (frames.some((f) => stripUrl(f.src) === ensureTarget)) return true;
-  // Playlists on many sites are `<li data-file="//player/vod/123">`: clicking the episode keeps
-  // the site's own state (highlight, autoplay-next order) right.
-  const item = [...document.querySelectorAll('[data-file]')].find(
-    (el) => stripUrl(el.getAttribute('data-file')) === ensureTarget,
-  );
-  if (item) {
-    item.click();
-    if (frames.some((f) => stripUrl(f.src) === ensureTarget)) return true;
-  }
-  const area = (f) => f.getBoundingClientRect().width * f.getBoundingClientRect().height;
-  const biggest = frames.reduce((x, y) => (area(x) >= area(y) ? x : y));
-  biggest.src = ensureTarget;
-  return true;
-}
-
-/**
- * Points the page's player iframe at the room's episode (series sites keep one page URL).
- * Players are often inserted or set to a default episode after load: keep steering a while.
- */
-function stopSteering() {
-  clearTimeout(ensureTimer);
-  if (ensureObserver) ensureObserver.disconnect();
-  ensureObserver = null;
-  ensureTarget = null;
-}
-
-// The user picking an episode in the playlist themselves wins over steering.
-document.addEventListener(
-  'pointerdown',
-  (e) => {
-    if (e.isTrusted && e.target.closest && e.target.closest('[data-file]')) stopSteering();
-  },
-  true,
-);
-
-function ensureFrame(frameUrl) {
-  if (!frameUrl) {
-    stopSteering();
-    return;
-  }
-  ensureTarget = frameUrl;
-  steerFrame();
-  if (!ensureObserver) {
-    ensureObserver = new MutationObserver(steerFrame);
-    ensureObserver.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['src'],
-    });
-  }
-  clearTimeout(ensureTimer);
-  ensureTimer = setTimeout(stopSteering, 30000);
-}
+// Steering the page's player iframe to the room's episode (ensureFrame): content/steer.js.
 
 function showBanner(text, buttons) {
-  document.getElementById('razom-banner')?.remove();
-  const bar = document.createElement('div');
-  bar.id = 'razom-banner';
-  bar.style.cssText = `
-    position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 2147483647;
-    display: flex; gap: 8px; align-items: center; max-width: 90vw; padding: 6px 6px 6px 12px;
-    background: ${UI.bg}; color: ${UI.text}; border-radius: 8px; font: ${UI.font};
-    box-shadow: 0 4px 16px rgba(0,0,0,.45);`;
-  const label = document.createElement('span');
-  label.textContent = text;
-  label.style.cssText = 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
-  bar.appendChild(label);
-  for (const b of buttons) {
-    const btn = document.createElement('button');
-    btn.textContent = b.label;
-    const primary = b.choice !== 'later';
-    btn.style.cssText = `
-      flex: none; border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer;
-      font: 600 ${UI.font}; color: ${primary ? '#fff' : UI.text};
-      background: ${primary ? UI.accent : '#26262c'};`;
-    btn.addEventListener('click', () => {
-      bar.remove();
-      safeSendMessage({ action: 'banner-choice', choice: b.choice });
-    });
-    bar.appendChild(btn);
-  }
-  overlayHost().appendChild(bar);
+  overlays.showBanner(text, buttons, (choice) => {
+    safeSendMessage({ action: 'banner-choice', choice });
+  });
 }
 
-/**
- * Browsers block playback that no click started (a tab the extension opened, a player that
- * waits for a click on its preview). One click on this overlay starts it and joins the room.
- */
+/** One click starts the blocked video at the room's position and joins (content/overlays.js). */
 function showJoinOverlay(video) {
-  if (document.getElementById('razom-join')) return;
-  const overlay = document.createElement('div');
-  overlay.id = 'razom-join';
-  overlay.style.cssText = `
-    position: fixed; inset: 0; z-index: 2147483647; background: rgba(0,0,0,.55);
-    display: flex; align-items: center; justify-content: center; cursor: pointer;`;
-  const button = document.createElement('div');
-  button.textContent = t('joinOverlay');
-  button.style.cssText = `
-    background: ${UI.accent}; color: #fff; padding: 12px 22px; border-radius: 10px;
-    font: 600 16px Inter, "Segoe UI", Roboto, sans-serif; box-shadow: 0 4px 20px rgba(0,0,0,.5);`;
-  overlay.appendChild(button);
-  overlay.addEventListener('click', () => {
-    overlay.remove();
+  overlays.showJoinOverlay(() => {
     if (!roomState) return;
     seekAsRemote(video, expectedPosition(roomState));
     if (isPlayingStatus(roomState)) video.play().catch(() => {});
   });
-  overlayHost().appendChild(overlay);
 }
 
 /** Stops syncing quietly: another frame or tab is taking over. */
@@ -655,6 +407,15 @@ function releaseVideo() {
   attachedKey = null;
   suspended = false;
   isInitializing = false;
+}
+
+/** A member who may not control playback changed it locally: ask for the room's state. */
+let lastSnapBackAt = 0;
+function snapBackToRoom() {
+  if (Date.now() - lastSnapBackAt < 1000) return;
+  lastSnapBackAt = Date.now();
+  showToast(t('toastPlaybackHostOnly'));
+  safeSendMessage({ action: 'request-server-state' });
 }
 
 function attachListeners(video, explicit = true) {
@@ -694,7 +455,16 @@ function attachListeners(video, explicit = true) {
       !isOwner &&
       !RazomShared.canControlPlayback({ settings: roomSettings, ownerId, hosts, userId: myUserId })
     ) {
+      // Our player moved anyway: put it back where the room is.
+      snapBackToRoom();
       return;
+    }
+
+    // A real pause: the retry that makes a remote play stick must not undo it in the
+    // 100 ms before the room hears about the pause.
+    if (event.type === 'pause') {
+      clearTimeout(playWatch);
+      playWatch = null;
     }
 
     // Pressing play while the room is already playing (e.g. autoplay was blocked) means
@@ -741,6 +511,17 @@ function attachListeners(video, explicit = true) {
     video.addEventListener('playing', () => {
       if (video === activeVideo) playedSinceStart = true;
     });
+    // A seek while playing may resume without any 'playing' event: steady progress also
+    // proves the video really plays, so the user's next pause is a real one.
+    let lastProgressTime = null;
+    video.addEventListener('timeupdate', () => {
+      if (video !== activeVideo) return;
+      const t = video.currentTime;
+      if (!video.paused && !video.seeking && lastProgressTime !== null && t > lastProgressTime && t - lastProgressTime < 1) {
+        playedSinceStart = true;
+      }
+      lastProgressTime = t;
+    });
     video.addEventListener('ratechange', () => {
       if (video !== activeVideo) return;
       if (lastSetRate !== null && Math.abs(video.playbackRate - lastSetRate) < 0.001) return;
@@ -771,75 +552,13 @@ function cancelScheduledStart() {
   hideCountdown();
 }
 
-// --- Countdown over the video while a common start is ahead ---
-let countdown = null; // { el, raf }
-
+// --- Countdown over the video while a common start is ahead (content/overlays.js) ---
 function hideCountdown() {
-  if (!countdown) return;
-  cancelAnimationFrame(countdown.raf);
-  countdown.el.remove();
-  countdown = null;
+  overlays.hideCountdown();
 }
 
 function showCountdown(video, at) {
-  hideCountdown();
-  const total = Math.max(1, at - serverNow());
-  const el = document.createElement('div');
-  el.id = 'razom-countdown';
-  el.style.cssText = `
-    position: fixed; z-index: 2147483647; pointer-events: none;
-    display: flex; align-items: center; justify-content: center;`;
-  const R = 27;
-  const C = 2 * Math.PI * R;
-  // Built node by node: pages like YouTube forbid innerHTML (Trusted Types).
-  const NS = 'http://www.w3.org/2000/svg';
-  const disc = document.createElement('div');
-  disc.style.cssText = `position:relative;width:64px;height:64px;border-radius:50%;
-    background:rgba(17,17,20,.75);box-shadow:0 4px 16px rgba(0,0,0,.4);`;
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('width', '64');
-  svg.setAttribute('height', '64');
-  svg.setAttribute('viewBox', '0 0 64 64');
-  svg.style.cssText = 'position:absolute;inset:0;transform:rotate(-90deg)';
-  const circle = (stroke) => {
-    const c = document.createElementNS(NS, 'circle');
-    for (const [k, v] of Object.entries({ cx: 32, cy: 32, r: R, fill: 'none', stroke, 'stroke-width': 4 })) {
-      c.setAttribute(k, String(v));
-    }
-    svg.appendChild(c);
-    return c;
-  };
-  circle('rgba(255,255,255,.18)');
-  const ring = circle(UI.accent);
-  ring.setAttribute('stroke-linecap', 'round');
-  ring.setAttribute('stroke-dasharray', String(C));
-  const num = document.createElement('div');
-  num.style.cssText = `position:absolute;inset:0;display:flex;align-items:center;
-    justify-content:center;color:${UI.text};font:800 26px Inter,"Segoe UI",Roboto,sans-serif;`;
-  disc.append(svg, num);
-  el.appendChild(disc);
-  countdown = { el, raf: 0 };
-  const tick = () => {
-    if (!countdown || countdown.el !== el) return;
-    const left = at - serverNow();
-    if (left <= 0 || video !== activeVideo || suspended) {
-      hideCountdown();
-      return;
-    }
-    // In fullscreen only the fullscreen element is drawn: put the countdown inside it.
-    const host = overlayHost();
-    if (el.parentNode !== host) host.appendChild(el);
-    const r = video.getBoundingClientRect();
-    const visible = r.width > 40 && r.height > 40;
-    el.style.left = `${visible ? r.left : 0}px`;
-    el.style.top = `${visible ? r.top : 0}px`;
-    el.style.width = `${visible ? r.width : window.innerWidth}px`;
-    el.style.height = `${visible ? r.height : window.innerHeight}px`;
-    num.textContent = String(Math.ceil(left / 1000));
-    ring.style.strokeDashoffset = String(C * (1 - left / total));
-    countdown.raf = requestAnimationFrame(tick);
-  };
-  tick();
+  overlays.showCountdown(video, at, serverNow, () => video === activeVideo && !suspended);
 }
 
 function playAsRemote(video) {
@@ -916,30 +635,7 @@ function startMuted(video) {
 }
 
 function showUnmutePrompt(video) {
-  if (document.getElementById('razom-unmute')) return;
-  const pill = document.createElement('div');
-  pill.id = 'razom-unmute';
-  pill.textContent = t('unmutePrompt');
-  pill.style.cssText = `
-    position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 2147483647;
-    padding: 8px 14px; border-radius: 16px; cursor: pointer; white-space: nowrap;
-    background: ${UI.accent}; color: #fff; font: 600 13px Inter, "Segoe UI", Roboto, sans-serif;
-    box-shadow: 0 4px 16px rgba(0,0,0,.45);`;
-  const done = () => {
-    pill.remove();
-    video.removeEventListener('volumechange', onVolume);
-  };
-  const onVolume = () => {
-    if (!video.muted) done(); // unmuted in the player itself
-  };
-  video.addEventListener('volumechange', onVolume);
-  pill.addEventListener('click', (e) => {
-    e.stopPropagation();
-    video.muted = false; // a click in this frame: the browser allows sound now
-    if (video.paused && shouldBePlaying(video)) video.play().catch(() => {});
-    done();
-  });
-  overlayHost().appendChild(pill);
+  overlays.showUnmutePrompt(video, () => shouldBePlaying(video));
 }
 
 /** Holds the video at `second` and starts it at `at` (server clock), like everyone else. */

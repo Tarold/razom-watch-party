@@ -22,7 +22,7 @@ jobs:
         with:
           node-version: 22
       - name: Syntax
-        run: for f in extension/*.js extension/lib/*.js; do node --check "$f"; done
+        run: for f in extension/*.js extension/lib/*.js extension/sw/*.js extension/content/*.js; do node --check "$f"; done
       - name: Manifest is valid JSON
         run: node -e "JSON.parse(require('fs').readFileSync('extension/manifest.json','utf8'))"
       - name: Unit tests

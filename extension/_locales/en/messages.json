@@ -17,6 +17,9 @@
   "toastNoVideo": {
     "message": "⚠️ No video found on this page. Start the video and try again."
   },
+  "toastPlaybackHostOnly": {
+    "message": "⏸ Only the owner and hosts control playback right now"
+  },
   "toastHostOnly": {
     "message": "⏸ Only the host can change the room’s video: sync is paused until the room’s video is here."
   },
