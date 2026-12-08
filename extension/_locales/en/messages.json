@@ -158,6 +158,9 @@
   "errInternal": {
     "message": "Server error"
   },
+  "errNotInRoom": {
+    "message": "Not connected to this room yet, try again"
+  },
   "unmutePrompt": {
     "message": "🔇 The browser muted it — click for sound"
   }

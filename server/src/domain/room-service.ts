@@ -1,10 +1,12 @@
 import type { Logger } from '../logger.js';
 import type { RoomStore } from '../persistence/room-store.js';
-import type {
-  PlayerState,
-  RoomRestore,
-  SettingsPatch,
-  VideoInfo,
+import {
+  type PlayerState,
+  type RoomRestore,
+  type ServerMessage,
+  type SettingsPatch,
+  type VideoInfo,
+  errorMessage,
 } from '../protocol.js';
 import { KeyedMutex } from './keyed-mutex.js';
 import {
@@ -26,12 +28,7 @@ import {
   transferOwnership,
 } from './room.js';
 
-export const ERRORS = {
-  roomNotFound: 'Room not found',
-  notOwner: 'Only room owner can change settings',
-  noFreeRoomIds: 'No free room codes, try again later',
-  internal: 'Internal server error',
-} as const;
+export { ERRORS } from '../protocol.js';
 
 const MAX_ROOM_ID_ATTEMPTS = 50;
 /** Room codes are three digits (rooms.id is VARCHAR(3)); only such codes can be recreated. */
@@ -82,11 +79,11 @@ export class RoomService {
       id = await this.reserveRoomId();
     } catch (err) {
       this.logger.error({ err }, 'Failed to allocate room id');
-      connection.send({ action: 'error', message: ERRORS.internal });
+      connection.send(errorMessage('internal'));
       return null;
     }
     if (!id) {
-      connection.send({ action: 'error', message: ERRORS.noFreeRoomIds });
+      connection.send(errorMessage('noFreeRoomIds'));
       return null;
     }
     const roomId = id;
@@ -126,7 +123,7 @@ export class RoomService {
       await this.store.addMember(id, userId, 'OWNER');
     } catch (err) {
       this.logger.error({ err, roomId: id }, 'Failed to persist new room');
-      connection.send({ action: 'error', message: ERRORS.internal });
+      connection.send(errorMessage('internal'));
       return null;
     }
     this.rooms.set(id, room);
@@ -153,15 +150,18 @@ export class RoomService {
           (await this.restoreRoom(roomId)) ??
           (restore ? await this.recreateRoom(roomId, userId, restore) : null);
         if (!room) {
-          connection.send({ action: 'error', message: ERRORS.roomNotFound });
+          connection.send(errorMessage('roomNotFound'));
           return null;
         }
         await this.store.addMember(roomId, userId, roleOf(room, userId));
         this.addMember(room, userId, connection);
         return room;
       } catch (err) {
+        // A room restored or recreated just for this join must not linger empty in memory.
+        const live = this.rooms.get(roomId);
+        if (live && live.members.size === 0) this.rooms.delete(roomId);
         this.logger.error({ err, roomId, userId }, 'Failed to join room');
-        connection.send({ action: 'error', message: ERRORS.internal });
+        connection.send(errorMessage('internal'));
         return null;
       }
     });
@@ -206,19 +206,14 @@ export class RoomService {
   /** Replies to one client with the room's current playback state. */
   getState(roomId: string, connection: Connection): void {
     const room = this.rooms.get(roomId);
-    if (!room) return;
-    const now = this.now();
-    connection.send({
-      action: 'sync-video',
-      state: currentPlayerState(room.playerState, now),
-      videoUrl: room.videoUrl,
-      video: room.video,
-      initiatorId: 'server',
-      serverTime: now,
-    });
+    if (room) connection.send(this.stateMessage(room));
   }
 
-  /** Applies a playback change and relays it to everyone else. Silently ignored if not allowed. */
+  /**
+   * Applies a playback change and relays it to everyone else. If the sender may not control
+   * playback, it gets the room's current state back so its player snaps back instead of
+   * drifting away from the room. Unknown rooms are ignored.
+   */
   videoUpdate(
     roomId: string,
     userId: string,
@@ -230,7 +225,11 @@ export class RoomService {
     connection: Connection,
   ): boolean {
     const room = this.rooms.get(roomId);
-    if (!room || !canControlPlayback(room, userId)) return false;
+    if (!room) return false;
+    if (!canControlPlayback(room, userId)) {
+      connection.send(this.stateMessage(room));
+      return false;
+    }
     const now = this.now();
     applyVideoUpdate(room, update, now);
     broadcast(
@@ -257,11 +256,11 @@ export class RoomService {
     await this.lock.run(roomId, async () => {
       const room = this.rooms.get(roomId);
       if (!room) {
-        connection.send({ action: 'error', message: ERRORS.roomNotFound });
+        connection.send(errorMessage('roomNotFound'));
         return;
       }
       if (!canChangeSettings(room, userId)) {
-        connection.send({ action: 'error', message: ERRORS.notOwner });
+        connection.send(errorMessage('notOwner'));
         return;
       }
       if (patch) {
@@ -270,7 +269,7 @@ export class RoomService {
           await this.store.updateSettings(roomId, next);
         } catch (err) {
           this.logger.error({ err, roomId }, 'Failed to persist settings');
-          connection.send({ action: 'error', message: ERRORS.internal });
+          connection.send(errorMessage('internal'));
           return;
         }
         room.settings = next;
@@ -285,6 +284,18 @@ export class RoomService {
    */
   detachAll(): void {
     this.rooms.clear();
+  }
+
+  private stateMessage(room: Room): ServerMessage {
+    const now = this.now();
+    return {
+      action: 'sync-video',
+      state: currentPlayerState(room.playerState, now),
+      videoUrl: room.videoUrl,
+      video: room.video,
+      initiatorId: 'server',
+      serverTime: now,
+    };
   }
 
   private addMember(room: Room, userId: string, connection: Connection): void {

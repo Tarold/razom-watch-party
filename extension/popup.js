@@ -6,14 +6,25 @@ document.documentElement.lang = chrome.i18n.getUILanguage();
 for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
 for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
 
-/** Server errors arrive in English; show the known ones in the user's language. */
+/** Server errors: by code first (newer servers), then by the English message, else as sent. */
+const ERROR_CODES = {
+  roomNotFound: 'errRoomNotFound',
+  notOwner: 'errNotOwner',
+  noFreeRoomIds: 'errNoFreeRoomIds',
+  internal: 'errInternal',
+  notInRoom: 'errNotInRoom',
+};
 const SERVER_ERRORS = {
   'Room not found': 'errRoomNotFound',
   'Only room owner can change settings': 'errNotOwner',
   'No free room codes, try again later': 'errNoFreeRoomIds',
   'Internal server error': 'errInternal',
+  'Not in this room': 'errNotInRoom',
 };
-const errorText = (message) => (SERVER_ERRORS[message] ? t(SERVER_ERRORS[message]) : message);
+function errorText(err) {
+  const key = (err.code && ERROR_CODES[err.code]) || SERVER_ERRORS[err.message];
+  return key ? t(key) : err.message;
+}
 
 document.getElementById('version').textContent = chrome.runtime.getManifest().version;
 
@@ -51,7 +62,7 @@ function updateUI() {
       renderPrefs(data.prefs);
       // A server error from the last few seconds (e.g. a wrong room code).
       const err = data.lastError && Date.now() - data.lastError.at < 10000 ? data.lastError : null;
-      if (err) $(data.roomId ? 'sync-tab-result' : 'join-result').textContent = errorText(err.message);
+      if (err) $(data.roomId ? 'sync-tab-result' : 'join-result').textContent = errorText(err);
       const inRoom = Boolean(data.roomId);
       show($('screen-menu'), !inRoom);
       show($('screen-room'), inRoom);

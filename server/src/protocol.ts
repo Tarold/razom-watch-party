@@ -134,7 +134,34 @@ export type ServerMessage =
       hosts: string[];
       settings: RoomSettings;
     }
-  | { action: 'error'; message: string };
+  | {
+      action: 'error';
+      /** Human-readable text; the published popup maps it, so existing texts never change. */
+      message: string;
+      /** Machine-readable reason (newer clients); old clients ignore it. */
+      code?: ErrorCode;
+    };
+
+/**
+ * Error texts by code. The texts are matched by the published popup (extension/popup.js),
+ * so they must stay byte-identical; add new codes instead of rewording.
+ */
+export const ERRORS = {
+  roomNotFound: 'Room not found',
+  notOwner: 'Only room owner can change settings',
+  noFreeRoomIds: 'No free room codes, try again later',
+  internal: 'Internal server error',
+  notInRoom: 'Not in this room',
+  identityMismatch: 'User id cannot change on this connection',
+} as const;
+
+/** Every error code; `invalidMessage` has no fixed text (it carries the parse error). */
+export type ErrorCode = keyof typeof ERRORS | 'invalidMessage';
+
+/** An `error` message with a fixed text and its code. */
+export function errorMessage(code: keyof typeof ERRORS): ServerMessage {
+  return { action: 'error', message: ERRORS[code], code };
+}
 
 export type ParseResult =
   { ok: true; message: ClientMessage } | { ok: false; error: string };

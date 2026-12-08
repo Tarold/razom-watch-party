@@ -106,6 +106,7 @@ describe('RoomService', () => {
       expect(connection.last()).toEqual({
         action: 'error',
         message: ERRORS.internal,
+        code: 'internal',
       });
       expect(service.roomCount).toBe(0);
     });
@@ -135,7 +136,7 @@ describe('RoomService', () => {
       const connection = new FakeConnection();
       expect(await service.joinRoom('999', 'bob', connection)).toBeNull();
       expect(connection.messages).toEqual([
-        { action: 'error', message: 'Room not found' },
+        { action: 'error', message: 'Room not found', code: 'roomNotFound' },
       ]);
     });
 
@@ -164,6 +165,33 @@ describe('RoomService', () => {
         action: 'joined',
         isOwner: true,
       });
+    });
+  });
+
+  describe('joinRoom failures', () => {
+    it('does not keep a restored room in memory when adding the member fails', async () => {
+      const failing = new MemoryRoomStore();
+      await failing.createRoom({
+        id: '321',
+        name: 'x',
+        ownerId: 'alice',
+        settings: { democracy: true, startDelayMs: 1500 },
+      });
+      failing.addMember = () => Promise.reject(new Error('db down'));
+      service = new RoomService(failing, silentLogger, { now: () => NOW });
+      const bob = new FakeConnection();
+      expect(await service.joinRoom('321', 'bob', bob)).toBeNull();
+      expect(bob.last()).toMatchObject({ code: 'internal' });
+      expect(service.roomCount).toBe(0);
+    });
+
+    it('keeps a live room with members when a later join fails', async () => {
+      const { room } = await roomWith('alice');
+      store.addMember = () => Promise.reject(new Error('db down'));
+      const bob = new FakeConnection();
+      expect(await service.joinRoom(room.id, 'bob', bob)).toBeNull();
+      expect(service.getRoom(room.id)).toBe(room);
+      expect([...room.members.keys()]).toEqual(['alice']);
     });
   });
 
@@ -251,7 +279,7 @@ describe('RoomService', () => {
       });
     });
 
-    it('silently ignores non-hosts when democracy is off', async () => {
+    it('refuses non-hosts when democracy is off and snaps them back to the room state', async () => {
       const { room, conn } = await roomWith('alice', 'bob');
       await service.updateSettings(
         room.id,
@@ -260,6 +288,7 @@ describe('RoomService', () => {
         conn('alice'),
       );
       conn('alice').clear();
+      conn('bob').clear();
 
       const applied = service.videoUpdate(
         room.id,
@@ -271,6 +300,24 @@ describe('RoomService', () => {
       expect(applied).toBe(false);
       expect(conn('alice').messages).toEqual([]);
       expect(room.playerState.playerStatus).toBe('INIT');
+      expect(conn('bob').messages).toEqual([
+        {
+          action: 'sync-video',
+          state: { playerStatus: 'INIT', second: 0, timestamp: NOW },
+          videoUrl: 'https://v.example',
+          video: { pageUrl: 'https://v.example' },
+          initiatorId: 'server',
+          serverTime: NOW,
+        },
+      ]);
+    });
+
+    it('ignores updates for unknown rooms without replying', () => {
+      const connection = new FakeConnection();
+      expect(
+        service.videoUpdate('999', 'bob', { playerState: playing }, connection),
+      ).toBe(false);
+      expect(connection.messages).toEqual([]);
     });
 
     it('lets hosts control playback when democracy is off', async () => {
@@ -337,7 +384,11 @@ describe('RoomService', () => {
       );
 
       expect(conn('bob').messages).toEqual([
-        { action: 'error', message: 'Only room owner can change settings' },
+        {
+          action: 'error',
+          message: 'Only room owner can change settings',
+          code: 'notOwner',
+        },
       ]);
       expect(room.settings.democracy).toBe(true);
     });
@@ -351,7 +402,7 @@ describe('RoomService', () => {
         connection,
       );
       expect(connection.messages).toEqual([
-        { action: 'error', message: 'Room not found' },
+        { action: 'error', message: 'Room not found', code: 'roomNotFound' },
       ]);
     });
   });
@@ -460,7 +511,24 @@ describe('RoomService', () => {
       expect(bob.last()).toEqual({
         action: 'error',
         message: ERRORS.roomNotFound,
+        code: 'roomNotFound',
       });
+    });
+
+    it('does not keep a recreated room in memory when adding the member fails', async () => {
+      const failing: RoomStore = Object.assign(new MemoryRoomStore(), {
+        addMember: () => Promise.reject(new Error('db down')),
+      });
+      service = new RoomService(failing, silentLogger, { now: () => NOW });
+      const bob = new FakeConnection();
+      expect(await service.joinRoom('777', 'bob', bob, restore)).toBeNull();
+      expect(bob.last()).toEqual({
+        action: 'error',
+        message: ERRORS.internal,
+        code: 'internal',
+      });
+      expect(service.getRoom('777')).toBeUndefined();
+      expect(service.roomCount).toBe(0);
     });
 
     it('still reports a missing room when no restore data is sent', async () => {

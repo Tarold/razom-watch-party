@@ -110,8 +110,13 @@ describe('WebSocket server with PostgreSQL', () => {
       settings: { democracy: false, startDelayMs: 1500 },
     });
 
-    // Bob is no longer allowed to control playback; the update is dropped silently.
+    // Bob is no longer allowed to control playback; the update is dropped and Bob gets the
+    // room's state back.
     bob.send({ action: 'video-update', roomId, payload: { playerState } });
+    expect(await bob.next('sync-video')).toMatchObject({
+      state: { playerStatus: 'PLAYING', second: expect.any(Number) as number },
+      initiatorId: 'server',
+    });
     await alice.expectNone('sync-video');
 
     const { rows } = await pool.query<{ democracy: boolean }>(
@@ -136,6 +141,7 @@ describe('WebSocket server with PostgreSQL', () => {
     expect(await bob.next('error')).toEqual({
       action: 'error',
       message: 'Only room owner can change settings',
+      code: 'notOwner',
     });
   });
 

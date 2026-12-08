@@ -1,13 +1,6 @@
-/** Text in the browser's language (_locales/uk or en). */
-function t(key, ...subs) {
-  try {
-    return chrome.i18n.getMessage(key, subs) || key;
-  } catch (err) {
-    return key; // the extension was reloaded under this page
-  }
-}
+importScripts('config.js', 'lib/shared.js'); // SERVER_URL, RazomShared
 
-importScripts('config.js'); // defines SERVER_URL
+const { t, sameVideo, MIN_EPISODE_S } = RazomShared;
 
 /** Ping interval: keeps clock sync fresh and keeps a free Render instance awake. */
 const PING_INTERVAL_MS = 20000;
@@ -31,13 +24,6 @@ let connectGeneration = 0;
 /** 'create-room' or 'join-room': only a joiner is taken to the room's video. */
 let lastConnectAction = null;
 
-chrome.storage.local.get(['clock', 'roomState'], (res) => {
-  if (res.clock && typeof res.clock.offset === 'number') {
-    clockOffset = res.clock.offset;
-  }
-  if (res.roomState) roomState = res.roomState;
-});
-
 function serverNow() {
   return Date.now() + clockOffset;
 }
@@ -55,19 +41,26 @@ function setRoomState(next) {
   chrome.storage.local.set({ roomState: next });
 }
 
-// Helper: Get User ID
-function getUserId(cb) {
-  chrome.storage.local.get('myUserId', (res) => {
-    if (res.myUserId) cb(res.myUserId);
-    else {
-      const id = 'user_' + Math.floor(Math.random() * 100000);
-      chrome.storage.local.set({ myUserId: id });
-      cb(id);
-    }
-  });
+/** Our first-time id lookup in flight: concurrent first calls must get the same id. */
+let userIdPromise = null;
+
+/** This browser's user id; made once and kept in storage (older short ids stay as they are). */
+function getUserId() {
+  if (!userIdPromise) {
+    userIdPromise = (async () => {
+      const { myUserId } = await chrome.storage.local.get('myUserId');
+      if (myUserId) return myUserId;
+      const id = 'user_' + crypto.randomUUID();
+      await chrome.storage.local.set({ myUserId: id });
+      return id;
+    })().finally(() => {
+      userIdPromise = null; // stored by now: later calls read it from storage
+    });
+  }
+  return userIdPromise;
 }
 
-// Helper: Keep Alive (for MV3)
+// Keep-alive (MV3): an open room must not let Chrome stop the service worker.
 function startKeepAlive() {
   if (keepAliveInterval) clearInterval(keepAliveInterval);
   keepAliveInterval = setInterval(
@@ -79,33 +72,76 @@ function stopKeepAlive() {
   clearInterval(keepAliveInterval);
 }
 
+/** Stops syncing the video in `tabId` (or, with no tab, only clears an unset frame's state). */
 function detachVideo(tabId) {
   if (tabId) ungroupTab(tabId);
-  if (!syncFrame || syncFrame.tabId === tabId) {
-    syncFrame = null;
-    localVideo = null;
-    if (suspended) setSuspended(false);
-  }
-  chrome.storage.local.set({
-    videoAttached: false,
-    syncedTabId: null,
+  clearSyncFrame({
+    tabId: tabId || null,
+    orUnset: true,
+    resume: 'ifSuspended',
+    storage: 'always',
   });
   if (tabId) {
-    // Кажемо content script прибрати рамку та зупинити відправку даних
-    chrome.tabs.sendMessage(tabId, { action: 'detach-video' }).catch(() => {
-      // Якщо вкладка закрита, просто ігноруємо помилку
-    });
+    // The content script drops its frame outline and stops reporting (the tab may be gone).
+    chrome.tabs.sendMessage(tabId, { action: 'detach-video' }).catch(() => {});
+  }
+}
+
+/**
+ * Our synced tab is gone or no longer ours: forget it in memory and in storage.
+ * - tabId: act only if the synced frame is in this tab (undefined: whatever is synced);
+ *   orUnset: ...or if nothing is synced in memory
+ * - release / ungroup: tell the old tab to let go of its video / take it out of our group
+ * - resume: 'ifSuspended' or 'always' un-suspends (no video means no "other video")
+ * - save: persist localVideo/syncFrame
+ * - storage: 'always' marks storage not attached even if the frame did not match
+ */
+function clearSyncFrame({
+  tabId,
+  orUnset = false,
+  release = false,
+  ungroup = false,
+  resume = false,
+  save = false,
+  storage = 'ifMatched',
+} = {}) {
+  const matches =
+    tabId === undefined || (syncFrame ? syncFrame.tabId === tabId : orUnset);
+  if (matches) {
+    if (syncFrame && release) {
+      chrome.tabs.sendMessage(syncFrame.tabId, { action: 'release-video' }).catch(() => {});
+    }
+    if (syncFrame && ungroup) ungroupTab(syncFrame.tabId);
+    syncFrame = null;
+    localVideo = null;
+    if (save) saveLocal();
+    if (resume === 'always' || (resume === 'ifSuspended' && suspended)) setSuspended(false);
+  }
+  if (matches || storage === 'always') {
+    chrome.storage.local.set({ videoAttached: false, syncedTabId: null });
   }
 }
 
 // --- WebSocket Management ---
 
+function socketOpen() {
+  return Boolean(socket) && socket.readyState === WebSocket.OPEN;
+}
+
 function send(message) {
-  if (socket && socket.readyState === WebSocket.OPEN) {
+  if (socketOpen()) {
     socket.send(JSON.stringify(message));
     return true;
   }
   return false;
+}
+
+/** Sends a room action as us; false if not connected. Same wire format as send(). */
+async function sendRoom(action, payload) {
+  const { roomId, myUserId } = await chrome.storage.local.get(['roomId', 'myUserId']);
+  const message = { action, roomId, userId: myUserId };
+  if (payload !== undefined) message.payload = payload;
+  return send(message);
 }
 
 /** Closes the current socket without triggering a reconnect. */
@@ -182,7 +218,7 @@ function connect(roomId, actionType, resume = false) {
   startKeepAlive();
   const generation = ++connectGeneration;
 
-  getUserId((userId) => {
+  getUserId().then((userId) => {
     if (generation !== connectGeneration) return;
     const ws = new WebSocket(SERVER_URL);
     socket = ws;
@@ -220,8 +256,14 @@ function connect(roomId, actionType, resume = false) {
     };
 
     ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      handleServerMessage(data, resume);
+      let data;
+      try {
+        data = JSON.parse(event.data);
+      } catch (err) {
+        console.log('Bad server message:', err.message);
+        return;
+      }
+      handleServerMessage(data, resume, userId);
     };
 
     ws.onclose = () => {
@@ -241,10 +283,12 @@ function scheduleReconnect() {
       stopKeepAlive();
       return;
     }
-    const delay =
+    const base =
       RECONNECT_DELAYS_MS[
         Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)
       ];
+    // ±20% jitter: after a server restart, the members do not all reconnect at once.
+    const delay = Math.round(base * (0.8 + Math.random() * 0.4));
     reconnectAttempt++;
     chrome.storage.local.set({ reconnecting: true });
     if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -279,7 +323,7 @@ function resumeIfNeeded() {
 
 // --- Server Message Handler ---
 
-function handleServerMessage(data, resume) {
+function handleServerMessage(data, resume, userId) {
   switch (data.action) {
     case 'pong':
       handlePong(data);
@@ -328,7 +372,7 @@ function handleServerMessage(data, resume) {
       // Our player shows another video: its position means nothing to the room.
       if (suspended) break;
 
-      // --- ВИПРАВЛЕННЯ ПРОБЛЕМИ №2: Відправка в ЗБЕРЕЖЕНУ ВКЛАДКУ ---
+      // Apply it in the synced tab.
       chrome.storage.local.get('syncedTabId', (res) => {
         const targetTabId = res.syncedTabId;
         if (targetTabId) {
@@ -340,12 +384,11 @@ function handleServerMessage(data, resume) {
               initiatorId: data.initiatorId,
             })
             .catch((err) => {
-              // Вкладка закрита: скидаємо стан
+              // No content script there right now (the tab is reloading, or closed). Storage
+              // only: syncFrame stays, so a reloaded page's video-present re-attaches it;
+              // a closed tab is cleared by tabs.onRemoved.
               if (err.message.includes('Could not establish connection')) {
-                chrome.storage.local.set({
-                  videoAttached: false,
-                  syncedTabId: null,
-                });
+                chrome.storage.local.set({ videoAttached: false, syncedTabId: null });
               }
             });
         }
@@ -354,16 +397,19 @@ function handleServerMessage(data, resume) {
 
     case 'error':
       // Shown by the popup (a service worker has no alert()).
-      chrome.storage.local.set({ lastError: { message: data.message, at: Date.now() } });
+      chrome.storage.local.set({
+        lastError: { message: data.message, code: data.code || null, at: Date.now() },
+      });
       break;
 
     case 'room-meta-update':
-      // Оновлення метаданих кімнати (користувачі, налаштування, тощо)
+      // Members, hosts, settings, owner. Ownership may have moved to us (or away from us).
       chrome.storage.local.set({
         settings: data.settings,
         hosts: data.hosts,
         users: data.users,
         ownerId: data.ownerId,
+        isOwner: Boolean(userId) && data.ownerId === userId,
       });
       break;
   }
@@ -371,79 +417,62 @@ function handleServerMessage(data, resume) {
 
 // --- Message Listeners (Content/Popup) ---
 
-chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
-  // Popup Actions (Create/Join/Leave)
+chrome.runtime.onMessage.addListener((req, sender) => {
+  onRuntimeMessage(req, sender); // no response: the channel closes at once
+});
+
+async function onRuntimeMessage(req, sender) {
+  await ready;
+  // Popup actions (create / join / leave)
   if (req.action === 'create-room' || req.action === 'join-room')
     connect(req.roomId, req.action);
 
   if (req.action === 'leave-room') {
-    chrome.storage.local.get('syncedTabId', (res) => {
-      connectGeneration++; // abandon any connect or reconnect in flight
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-      dropSocket();
-      stopKeepAlive();
-      setRoomState(null);
-      resetVideoState();
-      ungroupAll();
-      // 1. Відключаємо відео
-      detachVideo(res.syncedTabId);
-      // 2. Очищаємо решту
-      chrome.storage.local.set({
-        roomId: null,
-        connected: false,
-        reconnecting: false,
-      });
+    const res = await chrome.storage.local.get('syncedTabId');
+    connectGeneration++; // abandon any connect or reconnect in flight
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    dropSocket();
+    stopKeepAlive();
+    setRoomState(null);
+    resetVideoState();
+    ungroupAll();
+    detachVideo(res.syncedTabId);
+    chrome.storage.local.set({
+      roomId: null,
+      connected: false,
+      reconnecting: false,
     });
   }
   if (req.action === 'request-server-state') {
     requestServerState();
   }
   if (req.action === 'unsync-video-manual') {
-    chrome.storage.local.get('syncedTabId', (res) => {
-      detachVideo(res.syncedTabId);
-    });
+    const res = await chrome.storage.local.get('syncedTabId');
+    detachVideo(res.syncedTabId);
   }
 
   if (req.action === 'video-detached-manual') {
     // A late echo from a tab we already moved away from must not unsync the new one.
     if (syncFrame && sender.tab && sender.tab.id !== syncFrame.tabId) return;
-    syncFrame = null;
-    localVideo = null;
-    setSuspended(false);
-    chrome.storage.local.set({
-      videoAttached: false,
-      syncedTabId: null,
-    });
+    clearSyncFrame({ resume: 'always' });
   }
 
-  // Update Settings: Popup sends new settings
+  // The popup changed the room settings (the server checks that we own the room).
   if (req.action === 'update-settings') {
-    chrome.storage.local.get(['myUserId'], (res) => {
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(
-          JSON.stringify({
-            action: 'update-settings',
-            roomId: req.roomId,
-            userId: res.myUserId,
-            payload: { settings: req.settings },
-          }),
-        );
-      }
-    });
+    sendRoom('update-settings', { settings: req.settings });
   }
 
-  // Video Selection: Content Script informs us it attached a video
+  // The content script attached a video.
   if (req.action === 'video-attached-request') {
-    chrome.storage.local.get(['roomId'], (res) => {
-      if (!res.roomId) {
-        chrome.tabs
-          .sendMessage(sender.tab.id, { action: 'sync-failed-no-room' })
-          .catch(() => {});
-        return;
-      }
-      onLocalVideo(sender, req.info, req.status, req.explicit !== false);
-    });
+    const res = await chrome.storage.local.get('roomId');
+    if (!res.roomId) {
+      chrome.tabs
+        .sendMessage(sender.tab.id, { action: 'sync-failed-no-room' })
+        .catch(() => {});
+      return;
+    }
+    onLocalVideo(sender, req.info, req.status, req.explicit !== false);
   }
 
   // The synced player switched to another video by itself (next episode, another one clicked).
@@ -467,42 +496,27 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
     getPrefs().then((prefs) => openRoomVideo(roomVideo, prefs.replaceTab));
   }
 
-  // Video Control: Content Script sends update
+  // Our player played / paused / seeked.
   if (req.action === 'update-status') {
     if (suspended) return;
-    chrome.storage.local.get(['roomId', 'myUserId'], (res) => {
-      if (res.roomId && socket && socket.readyState === WebSocket.OPEN) {
-        setRoomState({
-          state: req.status,
-          videoUrl: roomState ? roomState.videoUrl : null,
-        });
-        if (localVideo) setRoomVideo(localVideo);
-        socket.send(
-          JSON.stringify({
-            action: 'video-update',
-            roomId: res.roomId,
-            userId: res.myUserId,
-            payload: { playerState: req.status },
-          }),
-        );
-      }
-    });
-  }
-});
-
-function requestServerState() {
-  chrome.storage.local.get(['roomId', 'myUserId'], (res) => {
-    if (res.roomId && socket && socket.readyState === WebSocket.OPEN) {
-      console.log(`Sending GET-STATE request for Room ${res.roomId}`);
-      socket.send(
-        JSON.stringify({
-          action: 'get-state',
-          roomId: res.roomId,
-          userId: res.myUserId,
-        }),
-      );
+    const res = await chrome.storage.local.get('roomId');
+    if (res.roomId && socketOpen()) {
+      setRoomState({
+        state: req.status,
+        videoUrl: roomState ? roomState.videoUrl : null,
+      });
+      if (localVideo) setRoomVideo(localVideo);
+      sendRoom('video-update', { playerState: req.status });
     }
-  });
+  }
+}
+
+async function requestServerState() {
+  const res = await chrome.storage.local.get('roomId');
+  if (res.roomId && socketOpen()) {
+    console.log(`Sending GET-STATE request for Room ${res.roomId}`);
+    sendRoom('get-state');
+  }
 }
 
 // Init: Context Menu for Right Click
@@ -522,7 +536,7 @@ async function ensureContentScript(tabId) {
   try {
     await chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
-      files: ['content.js'],
+      files: ['lib/shared.js', 'content.js'],
     });
   } catch (err) {
     console.log('Cannot inject into this tab:', err.message);
@@ -611,7 +625,8 @@ async function syncVideoInTab(tabId, clickedFrameId) {
   return Boolean(res && res.found);
 }
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  await ready;
   if (info.menuItemId === 'sync-video-action' && tab) {
     syncVideoInTab(tab.id, info.frameId ?? 0);
   }
@@ -620,13 +635,17 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 // Keyboard shortcut (Alt+Shift+S): for players that replace the right-click menu with their own.
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'sync-video') return;
+  await ready;
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (tab) syncVideoInTab(tab.id);
 });
 
 chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
   if (req.action === 'sync-tab-video') {
-    syncVideoInTab(req.tabId).then((found) => sendResponse({ found }));
+    ready
+      .then(() => syncVideoInTab(req.tabId))
+      .then((found) => sendResponse({ found }))
+      .catch(() => sendResponse({ found: false }));
     return true; // async response
   }
 });
@@ -642,8 +661,6 @@ const DEFAULT_PREFS = {
 const SWITCH_GRACE_MS = 4000;
 /** How long a tab we opened may take to show the room's video. */
 const PENDING_OPEN_MS = 30000;
-/** Shorter videos (ads, trailers) never make the room switch on their own. */
-const MIN_EPISODE_S = 180;
 
 let roomVideo = null; // { pageUrl, frameUrl, mediaKey, title }: what the room watches
 let localVideo = null; // what our synced frame shows
@@ -658,26 +675,6 @@ function dropPendingOpen(exceptTabId) {
   const { tabId } = pendingOpen;
   pendingOpen = null;
   if (!syncFrame || syncFrame.tabId !== tabId) ungroupTab(tabId);
-}
-
-chrome.storage.local.get(
-  ['roomVideo', 'localVideo', 'syncFrame', 'suspended'],
-  (res) => {
-    roomVideo = res.roomVideo || null;
-    localVideo = res.localVideo || null;
-    syncFrame = res.syncFrame || null;
-    suspended = Boolean(res.suspended);
-  },
-);
-
-/** Same rule as the server (server/src/domain/room.ts). */
-function sameVideo(a, b) {
-  if (!a || !b) return false;
-  // One player page per episode: different players are different videos.
-  if (a.frameUrl && b.frameUrl && a.frameUrl !== b.frameUrl) return false;
-  if (a.mediaKey && b.mediaKey) return a.mediaKey === b.mediaKey;
-  if (a.frameUrl && b.frameUrl) return true;
-  return a.pageUrl === b.pageUrl;
 }
 
 function setRoomVideo(video) {
@@ -721,35 +718,30 @@ async function getPrefs() {
   return { ...DEFAULT_PREFS, ...(prefs || {}) };
 }
 
+/** Whether we may move the room (play, pause, seek, switch video): same rule as the server. */
 async function canControl() {
   const s = await chrome.storage.local.get([
     'settings',
     'isOwner',
+    'ownerId',
     'hosts',
     'myUserId',
   ]);
-  const democracy = s.settings ? s.settings.democracy !== false : true;
-  return Boolean(
-    s.isOwner || democracy || (s.hosts || []).includes(s.myUserId),
-  );
+  if (s.isOwner) return true;
+  return RazomShared.canControlPlayback({
+    settings: s.settings,
+    ownerId: s.ownerId,
+    hosts: s.hosts,
+    userId: s.myUserId,
+  });
+}
+
+/** Keeps ?v= and the like, drops position and tracking; an unparsable URL stays as it is. */
+function pageKey(url) {
+  return RazomShared.pageKey(url) || url;
 }
 
 /** The frame's description plus what only the tab knows: page URL and title. */
-/** Same as content.js pageKey(): keeps ?v= and the like, drops position and tracking. */
-const VOLATILE_PARAMS =
-  /^(t|start|time_continue|si|feature|pp|ab_channel|index|list|fbclid|gclid|utm_.*)$/;
-function pageKey(url) {
-  try {
-    const u = new URL(url);
-    for (const key of [...u.searchParams.keys()]) {
-      if (VOLATILE_PARAMS.test(key)) u.searchParams.delete(key);
-    }
-    return u.origin + u.pathname + u.search;
-  } catch (err) {
-    return url;
-  }
-}
-
 function withPage(info, sender) {
   return {
     // The top frame knows better than the tab URL (YouTube's miniplayer is on another page).
@@ -815,13 +807,12 @@ async function onLocalVideo(sender, info, status, explicit) {
         : lastConnectAction === 'create-room');
     if ((moreSpecific || fresh) && (await canControl())) {
       setRoomVideo({ ...roomVideo, ...video });
-      const { roomId, myUserId } = await chrome.storage.local.get(['roomId', 'myUserId']);
       const payload = { video: roomVideo };
       if (fresh) {
         payload.playerState = status;
         setRoomState({ state: status, videoUrl: roomVideo.pageUrl });
       }
-      send({ action: 'video-update', roomId, userId: myUserId, payload });
+      await sendRoom('video-update', payload);
     }
     requestServerState();
     return;
@@ -834,13 +825,9 @@ async function onLocalVideo(sender, info, status, explicit) {
     pendingOpen = null;
     setRoomVideo(video);
     if (suspended) setSuspended(false);
-    const { roomId, myUserId } = await chrome.storage.local.get([
-      'roomId',
-      'myUserId',
-    ]);
     const payload = { video, videoUrl: video.pageUrl };
     if (status) payload.playerState = status;
-    send({ action: 'video-update', roomId, userId: myUserId, payload });
+    await sendRoom('video-update', payload);
     if (status) setRoomState({ state: status, videoUrl: video.pageUrl });
     requestServerState();
     return;
@@ -900,7 +887,6 @@ function samePage(a, b) {
   }
 }
 
-/** A tab we may navigate away without losing anything the user cares about. */
 /** Only an empty new tab may be taken over; a page the user is reading never is. */
 function isReplaceable(tab) {
   return Boolean(tab && tab.url) && /^(chrome|edge|about):\/\/(newtab|new-tab-page)/.test(tab.url);
@@ -935,12 +921,7 @@ async function openRoomVideo(video, replace) {
   }
   const place = tab ? {} : await newTabPlace();
   if (syncFrame && (!tab || tab.id !== syncFrame.tabId)) {
-    chrome.tabs.sendMessage(syncFrame.tabId, { action: 'release-video' }).catch(() => {});
-    ungroupTab(syncFrame.tabId);
-    syncFrame = null;
-    localVideo = null;
-    saveLocal();
-    chrome.storage.local.set({ videoAttached: false, syncedTabId: null });
+    clearSyncFrame({ release: true, ungroup: true, save: true });
   }
   if (suspended) setSuspended(false);
 
@@ -977,7 +958,8 @@ async function openRoomVideo(video, replace) {
   }, PENDING_OPEN_MS);
 }
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  await ready;
   if (!pendingOpen || pendingOpen.tabId !== tabId) return;
   if (changeInfo.status === 'complete' && roomVideo) {
     const message = { action: 'ensure-frame', frameUrl: roomVideo.frameUrl || null };
@@ -990,14 +972,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
-  if (syncFrame && syncFrame.tabId === tabId) {
-    syncFrame = null;
-    localVideo = null;
-    saveLocal();
-    if (suspended) setSuspended(false);
-    chrome.storage.local.set({ videoAttached: false, syncedTabId: null });
-  }
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  await ready;
+  clearSyncFrame({ tabId, save: true, resume: 'ifSuspended' });
 });
 
 async function frameHasActiveVideo(frame) {
@@ -1047,20 +1024,32 @@ async function onVideoPresent(sender, info) {
 
 /** Our groups by window, remembered by id: the title changes with the state. */
 let syncGroups = {};
-/** Tabs whose group we are changing ourselves: their groupId events are not the user's. */
-const expectedGroupChange = new Set();
+/**
+ * Tabs whose group we are changing ourselves: their next groupId event is not the user's.
+ * Entries expire, so a change Chrome never reports cannot swallow the user's next one.
+ */
+const expectedGroupChange = new Map(); // tabId -> expiry timer
+const EXPECTED_GROUP_CHANGE_MS = 2000;
 const pendingDetach = new Map();
 /** The last group seen per tab: only a tab leaving OUR group is the user stopping sync. */
 const tabGroupSeen = new Map();
 const retiredGroups = new Set(); // our groups Chrome already removed (tab events may come after)
 
-chrome.storage.local.get('syncGroups', async (res) => {
-  syncGroups = res.syncGroups || {};
-  for (const groupId of Object.values(syncGroups)) {
-    const tabs = await chrome.tabs.query({ groupId }).catch(() => []);
-    tabs.forEach((tab) => tabGroupSeen.set(tab.id, groupId));
-  }
-});
+function expectGroupChange(tabId) {
+  clearTimeout(expectedGroupChange.get(tabId));
+  expectedGroupChange.set(
+    tabId,
+    setTimeout(() => expectedGroupChange.delete(tabId), EXPECTED_GROUP_CHANGE_MS),
+  );
+}
+
+/** True (once) if this groupId event of the tab is one we caused. */
+function takeExpectedGroupChange(tabId) {
+  if (!expectedGroupChange.has(tabId)) return false;
+  clearTimeout(expectedGroupChange.get(tabId));
+  expectedGroupChange.delete(tabId);
+  return true;
+}
 
 function saveGroups() {
   chrome.storage.local.set({ syncGroups });
@@ -1096,7 +1085,7 @@ async function groupTab(tabId) {
     // The tab is in someone else's group (the user's, another extension's): leave it there.
     // Taking it would start a tug of war, and each move back would look like "stop syncing".
     if (tab.groupId >= 0 && !isOurGroup(tab.groupId)) return;
-    expectedGroupChange.add(tabId);
+    expectGroupChange(tabId);
     if (groupId !== undefined) {
       await chrome.tabs.group({ groupId, tabIds: [tabId] });
     } else {
@@ -1109,7 +1098,7 @@ async function groupTab(tabId) {
     }
     renderGroups();
   } catch (err) {
-    expectedGroupChange.delete(tabId);
+    takeExpectedGroupChange(tabId);
     console.log('Tab group:', err.message);
   }
 }
@@ -1119,10 +1108,10 @@ async function ungroupTab(tabId) {
   try {
     const tab = await chrome.tabs.get(tabId);
     if (!isOurGroup(tab.groupId)) return;
-    expectedGroupChange.add(tabId);
+    expectGroupChange(tabId);
     await chrome.tabs.ungroup(tabId);
   } catch (err) {
-    expectedGroupChange.delete(tabId);
+    takeExpectedGroupChange(tabId);
   }
 }
 
@@ -1131,8 +1120,8 @@ async function ungroupAll() {
   for (const groupId of Object.values(syncGroups)) {
     try {
       const tabs = await chrome.tabs.query({ groupId });
-      tabs.forEach((t) => expectedGroupChange.add(t.id));
-      if (tabs.length) await chrome.tabs.ungroup(tabs.map((t) => t.id));
+      tabs.forEach((tab) => expectGroupChange(tab.id));
+      if (tabs.length) await chrome.tabs.ungroup(tabs.map((tab) => tab.id));
     } catch (err) {
       // group gone
     }
@@ -1165,14 +1154,16 @@ async function renderGroups() {
   }
 }
 
-chrome.storage.onChanged.addListener((changes, area) => {
+chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== 'local') return;
+  await ready;
   if (changes.connected || changes.suspended || changes.videoAttached || changes.roomId) {
     renderGroups();
   }
 });
 
-chrome.tabGroups?.onRemoved.addListener((group) => {
+chrome.tabGroups?.onRemoved.addListener(async (group) => {
+  await ready;
   for (const [windowId, groupId] of Object.entries(syncGroups)) {
     if (groupId === group.id) {
       delete syncGroups[windowId];
@@ -1182,18 +1173,19 @@ chrome.tabGroups?.onRemoved.addListener((group) => {
   saveGroups();
 });
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   if (!('groupId' in changeInfo)) return;
+  await ready;
   const previous = tabGroupSeen.get(tabId);
   tabGroupSeen.set(tabId, changeInfo.groupId);
-  if (expectedGroupChange.has(tabId)) {
-    expectedGroupChange.delete(tabId);
-    return;
-  }
+  if (takeExpectedGroupChange(tabId)) return;
   onUserGroupChange(tabId, changeInfo.groupId, previous);
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => tabGroupSeen.delete(tabId));
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  await ready;
+  tabGroupSeen.delete(tabId);
+});
 
 /** The user moved a tab into or out of our group. */
 async function onUserGroupChange(tabId, groupId, previous) {
@@ -1225,4 +1217,38 @@ async function onUserGroupChange(tabId, groupId, previous) {
   }
 }
 
-resumeIfNeeded();
+// --- Startup ---
+
+/**
+ * Chrome may stop this service worker at any time and wake it for an event: every listener
+ * waits for the state below before acting (e.g. a video reported while roomVideo is still
+ * unknown must not move the room to it).
+ */
+const ready = (async () => {
+  try {
+    const res = await chrome.storage.local.get([
+      'clock',
+      'roomState',
+      'roomVideo',
+      'localVideo',
+      'syncFrame',
+      'suspended',
+      'syncGroups',
+    ]);
+    if (res.clock && typeof res.clock.offset === 'number') clockOffset = res.clock.offset;
+    if (res.roomState) roomState = res.roomState;
+    roomVideo = res.roomVideo || null;
+    localVideo = res.localVideo || null;
+    syncFrame = res.syncFrame || null;
+    suspended = Boolean(res.suspended);
+    syncGroups = res.syncGroups || {};
+    for (const groupId of Object.values(syncGroups)) {
+      const tabs = await chrome.tabs.query({ groupId }).catch(() => []);
+      tabs.forEach((tab) => tabGroupSeen.set(tab.id, groupId));
+    }
+  } catch (err) {
+    console.log('Restoring state failed:', err.message);
+  }
+})();
+
+ready.then(resumeIfNeeded);

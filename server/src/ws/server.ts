@@ -11,6 +11,7 @@ import type { Logger } from '../logger.js';
 import {
   type ClientMessage,
   type ServerMessage,
+  errorMessage,
   parseClientMessage,
 } from '../protocol.js';
 
@@ -31,7 +32,10 @@ export type SyncServer = {
   close(): Promise<void>;
 };
 
-/** Per-socket state: which room it joined and a queue keeping its messages in order. */
+/**
+ * Per-socket state: who it is (fixed by its first message), which room it joined and a queue
+ * keeping its messages in order.
+ */
 class ClientSession implements Connection {
   roomId: string | null = null;
   userId: string | null = null;
@@ -90,8 +94,25 @@ export function createSyncServer({
     res.writeHead(404).end();
   }
 
+  /**
+   * Room-scoped actions only act on the room this socket joined. Playback messages from a
+   * client that is still (re)joining are routine, so they are dropped without an error that
+   * the popup would show; a refused settings change is reported.
+   */
+  function inSessionRoom(
+    session: ClientSession,
+    roomId: string,
+    { quiet = false }: { quiet?: boolean } = {},
+  ): boolean {
+    if (session.roomId !== null && session.roomId === roomId) return true;
+    if (quiet)
+      logger.debug({ roomId }, 'Dropped message for a room not joined');
+    else session.send(errorMessage('notInRoom'));
+    return false;
+  }
+
+  /** Runs in the session's queue; `message.userId` is already checked against the session. */
   async function handleMessage(session: ClientSession, message: ClientMessage) {
-    session.userId = message.userId;
     logger.debug(
       { action: message.action, userId: message.userId },
       'Received',
@@ -123,16 +144,14 @@ export function createSyncServer({
         await leaveCurrentRoom(session);
         break;
       case 'ping':
-        session.send({
-          action: 'pong',
-          clientTime: message.clientTime,
-          serverTime: Date.now(),
-        });
+        // Answered on arrival (see the message handler); never queued.
         break;
       case 'get-state':
+        if (!inSessionRoom(session, message.roomId, { quiet: true })) break;
         service.getState(message.roomId, session);
         break;
       case 'video-update':
+        if (!inSessionRoom(session, message.roomId, { quiet: true })) break;
         service.videoUpdate(
           message.roomId,
           message.userId,
@@ -141,6 +160,7 @@ export function createSyncServer({
         );
         break;
       case 'update-settings':
+        if (!inSessionRoom(session, message.roomId)) break;
         await service.updateSettings(
           message.roomId,
           message.userId,
@@ -170,11 +190,36 @@ export function createSyncServer({
       const parsed = parseClientMessage(rawToString(data));
       if (!parsed.ok) {
         logger.warn({ error: parsed.error }, 'Rejected client message');
-        session.send({ action: 'error', message: parsed.error });
+        session.send({
+          action: 'error',
+          message: parsed.error,
+          code: 'invalidMessage',
+        });
+        return;
+      }
+      const message = parsed.message;
+      // The first message fixes who this socket is; nobody can switch identity mid-connection.
+      if (session.userId === null) {
+        session.userId = message.userId;
+      } else if (message.userId !== session.userId) {
+        logger.warn(
+          { userId: session.userId, claimed: message.userId },
+          'Rejected message with a different user id',
+        );
+        session.send(errorMessage('identityMismatch'));
+        return;
+      }
+      // Clock sync measures the round trip, so a ping must not wait behind database work.
+      if (message.action === 'ping') {
+        session.send({
+          action: 'pong',
+          clientTime: message.clientTime,
+          serverTime: Date.now(),
+        });
         return;
       }
       void session
-        .enqueue(() => handleMessage(session, parsed.message))
+        .enqueue(() => handleMessage(session, message))
         .catch((err: unknown) => {
           logger.error({ err }, 'Unhandled error while processing message');
         });
