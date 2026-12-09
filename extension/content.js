@@ -772,10 +772,51 @@ function attachListeners(video, explicit = true) {
       baseRate = video.playbackRate;
       nudging = false;
       lastSetRate = baseRate;
-      eventHandler({ type: 'ratechange', target: video });
+      sendUserRate(video);
     });
   }
   startDriftCorrection();
+}
+
+/**
+ * The user picked another speed (baseRate already holds it). Unlike play/pause/seek it is
+ * sent even inside the window after a remote change (isRemote): we never change the speed
+ * there except through setRate, which the ratechange listener already filters out, so this is
+ * not an echo. Only the speed is news: the room's play state and position are kept (a player
+ * still paused for a common start, or caught mid-way through a remote play, is not a pause).
+ */
+let rateTimer = null;
+function sendUserRate(video) {
+  clearTimeout(rateTimer);
+  rateTimer = setTimeout(() => {
+    rateTimer = null;
+    if (isInitializing || warming || video !== activeVideo) return;
+    if (suspended || !onAttachedVideo()) return;
+    if (!mayControlPlayback()) {
+      snapBackToRoom();
+      return;
+    }
+    if (roomState && Math.abs((roomState.rate || 1) - baseRate) < 0.001) return;
+    let status;
+    if (!roomState) {
+      status = currentStatus(video);
+    } else if (isPlayingStatus(roomState) && roomState.timestamp > serverNow()) {
+      // A common start is still ahead: it stays where and when it is.
+      const { playerStatus, second, timestamp } = roomState;
+      status = { playerStatus, second, timestamp, rate: baseRate };
+    } else {
+      status = {
+        playerStatus: roomState.playerStatus,
+        second: expectedPosition(roomState),
+        timestamp: serverNow(),
+        rate: baseRate,
+      };
+    }
+    // The re-requested state, if still on its way, is older than this (see isStaleRerequestReply).
+    if (rerequest) rerequest.userActed = true;
+    roomState = status;
+    safeSendMessage({ action: 'update-status', status, baseVersion: appliedVersion });
+  }, 100);
 }
 
 // --- Sync Logic ---
@@ -932,6 +973,9 @@ function warmUp(video) {
   // load() would tear down a MediaSource (blob:) player such as YouTube's: leave those alone.
   if (video.readyState === 0 && src && !src.startsWith('blob:')) {
     video.load();
+    // load() resets the speed to defaultPlaybackRate: put the room's back, so the ratechange
+    // is not taken for the user's (it is not dropped as remote any more, see sendUserRate).
+    setRate(video, baseRate);
   }
   setTimeout(() => {
     if (video !== activeVideo || video.readyState > 0 || !video.paused) return;
