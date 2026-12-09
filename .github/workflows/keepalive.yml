@@ -5,8 +5,9 @@ name: Server keep-alive and uptime
 # answer fails, so GitHub emails whoever last edited this schedule.
 #
 # Scheduled runs only start from the default branch (master), and GitHub may delay them by
-# several minutes under load. GitHub turns the schedule off after 60 days without commits in
-# the repository; re-enable it on the Actions tab if that happens.
+# several minutes under load. GitHub turns a schedule off after 60 days without activity in
+# the repository; the weekly `renew` job re-enables this workflow through the API, which
+# counts as activity, so that never happens (no commits needed).
 #
 # The address can be changed without a commit: Settings → Secrets and variables → Actions →
 # Variables → HEALTH_URL.
@@ -14,6 +15,7 @@ name: Server keep-alive and uptime
 on:
   schedule:
     - cron: '*/10 * * * *'
+    - cron: '17 4 * * 1' # weekly: renew the schedule (see the `renew` job)
   workflow_dispatch:
 
 permissions: {}
@@ -49,3 +51,18 @@ jobs:
           echo "No healthy answer from $HEALTH_URL after 6 attempts. Last: HTTP $code \`$body\`" >> "$GITHUB_STEP_SUMMARY"
           echo "::error::Server is not healthy: $HEALTH_URL (last HTTP $code)"
           exit 1
+
+  renew:
+    # Only the weekly schedule (and manual runs, to test it).
+    if: github.event.schedule == '17 4 * * 1' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable"
+          echo "Schedule renewed for another 60 days."
