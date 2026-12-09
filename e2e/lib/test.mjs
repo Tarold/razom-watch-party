@@ -6,12 +6,12 @@ import test from 'node:test';
 import { createBench } from './bench.mjs';
 
 /**
- * Options: timeout, serverEnv and postgres (see createBench), skip, only, todo: 'why' (a known bug: the test
+ * Options: timeout, serverEnv (see createBench), skip, only, todo: 'why' (a known bug: the test
  * runs and reports, but its failure does not fail the run; remove todo once it is fixed).
  */
-export function benchTest(name, fn, { timeout = 90_000, serverEnv, postgres, skip, only, todo } = {}) {
+export function benchTest(name, fn, { timeout = 90_000, serverEnv, skip, only, todo } = {}) {
   return test(name, { timeout, skip, only, todo }, async (t) => {
-    const bench = await createBench({ name, serverEnv, postgres });
+    const bench = await createBench({ name, serverEnv });
     let failed = true;
     try {
       await fn({ bench, t });

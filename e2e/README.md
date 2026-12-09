@@ -15,13 +15,7 @@ cd e2e && npm ci && npm test                       # all scenarios, headless, ~3
 node --test --test-reporter=spec scenarios/20-resilience.test.mjs            # one file
 node --test --test-reporter=spec --test-name-pattern "offline pause" scenarios/   # by name
 HEADED=1 npm test                                  # watch the browsers (needs a display)
-E2E_DATABASE_URL=postgres://videosync:videosync@localhost:55432/videosync npm test  # + Postgres
 ```
-
-Postgres scenarios are skipped without `E2E_DATABASE_URL`. Each bench creates its own database
-on that server and drops it at the end, so it never collides with `npm run test:integration`.
-A throwaway server: `docker run -d --name videosync-test-pg -e POSTGRES_USER=videosync -e
-POSTGRES_PASSWORD=videosync -e POSTGRES_DB=videosync -p 55432:5432 postgres:17-alpine`.
 
 The extension is copied per user with `config.js` pointing at the bench's server, so the code
 under `extension/` is tested as it is on disk; nothing needs building.
@@ -62,7 +56,7 @@ benchTest('bob follows alice', async ({ bench }) => {
 });
 ```
 
-Options: `benchTest(name, fn, { timeout, postgres: true, serverEnv: {...}, todo: 'why', skip, only })`.
+Options: `benchTest(name, fn, { timeout, serverEnv: {...}, todo: 'why', skip, only })`.
 
 ### API (lib/bench.mjs)
 

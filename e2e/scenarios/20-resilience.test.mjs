@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { benchTest, expectInSync, waitFor, sleep } from '../lib/test.mjs';
 
 // The room's start delay (default 1.5 s): a pause before a play's common start is taken for
@@ -29,6 +30,23 @@ benchTest('server restart: both reconnect into the same room and keep syncing', 
   await waitFor(async () => (await b.time()) > 41, { message: 'bob plays on' });
   await expectInSync([a, b]);
 });
+
+benchTest('server restart: owner and settings survive it (rooms live in memory, tokens prove the owner)', async ({ bench }) => {
+  const alice = await bench.user('alice');
+  const bob = await bench.user('bob');
+  const code = await alice.createRoom();
+  await alice.send({ action: 'update-settings', settings: { democracy: false } });
+  await alice.waitStorage((s) => s.settings && s.settings.democracy === false);
+  await bob.joinRoom(code);
+  await bob.waitSettled(code);
+
+  await bench.server.restart({ downMs: 1000 });
+  await bob.waitSettled(code); // bob may come back first: he must not end up owner
+  await alice.waitSettled(code);
+  assert.equal((await alice.storage(['isOwner'])).isOwner, true);
+  assert.equal((await bob.storage(['isOwner'])).isOwner, false);
+  assert.equal((await bob.storage(['settings'])).settings.democracy, false);
+}, { serverEnv: { ROOM_TOKEN_SECRET: 'e2e-bench-secret-0123456789', REQUIRE_ROOM_TOKEN: 'true' } });
 
 benchTest('server restart: a play right after reconnecting reaches the room', async ({ bench }) => {
   const { alice, bob, code, a, b } = await twoInRoom(bench);

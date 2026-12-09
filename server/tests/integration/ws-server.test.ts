@@ -1,27 +1,21 @@
-import type pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { type App, startApp } from '../../src/app.js';
 import { loadConfig } from '../../src/config.js';
-import { PostgresRoomStore } from '../../src/persistence/postgres-store.js';
 import { silentLogger } from '../helpers.js';
 import { TestClient } from '../ws-client.js';
-import { freshDatabase, testDatabaseUrl, truncateAll } from './db.js';
 
 const GRACE_MS_PER_SEC = 20;
 
-/** End-to-end: real WebSocket clients against the server backed by real PostgreSQL. */
-describe('WebSocket server with PostgreSQL', () => {
-  let pool: pg.Pool;
+const ROOM_TOKEN_SECRET = 'integration-secret-0123456789';
+
+/** End-to-end: real WebSocket clients against the real server, as started in production. */
+describe('WebSocket server', () => {
   let app: App;
   let clients: TestClient[] = [];
 
-  function start() {
+  function start(env: Record<string, string> = {}) {
     return startApp(
-      loadConfig({
-        PORT: '0',
-        HOST: '127.0.0.1',
-        DATABASE_URL: testDatabaseUrl(),
-      }),
+      loadConfig({ PORT: '0', HOST: '127.0.0.1', ...env }),
       silentLogger,
       // Grace periods pass 50x faster: 10 s takes 200 ms, 30 s takes 600 ms.
       { graceMsPerSec: GRACE_MS_PER_SEC },
@@ -43,19 +37,16 @@ describe('WebSocket server with PostgreSQL', () => {
   }
 
   beforeAll(async () => {
-    pool = await freshDatabase();
     app = await start();
   });
 
   afterEach(async () => {
     await Promise.all(clients.map((c) => c.close()));
     clients = [];
-    await truncateAll(pool);
   });
 
   afterAll(async () => {
     await app.close();
-    await pool.end();
   });
 
   it('serves a health check', async () => {
@@ -133,11 +124,7 @@ describe('WebSocket server with PostgreSQL', () => {
     });
     await alice.expectNone('sync-video');
 
-    const { rows } = await pool.query<{ democracy: boolean }>(
-      'SELECT democracy FROM room_settings WHERE room_id = $1',
-      [roomId],
-    );
-    expect(rows[0]?.democracy).toBe(false);
+    expect(app.service.getRoom(roomId)?.settings.democracy).toBe(false);
   });
 
   it('rejects settings changes from non-owners', async () => {
@@ -187,11 +174,13 @@ describe('WebSocket server with PostgreSQL', () => {
       ownerId: 'user_2',
       hosts: ['user_1', 'user_2'],
     });
-    const store = new PostgresRoomStore(pool);
-    expect((await store.findRoom(roomId))?.ownerId).toBe('user_2');
+    expect(app.service.getRoom(roomId)?.ownerId).toBe('user_2');
 
     bob.send({ action: 'leave-room', roomId });
-    await expect.poll(() => store.roomExists(roomId)).toBe(false);
+    await expect.poll(() => app.service.getRoom(roomId)).toBeUndefined();
+    const carol = await client('user_3');
+    carol.send({ action: 'join-room', roomId });
+    expect(await carol.next('error')).toMatchObject({ code: 'roomNotFound' });
   });
 
   it('tells the others when a member drops and when they come back', async () => {
@@ -252,9 +241,7 @@ describe('WebSocket server with PostgreSQL', () => {
       // Well past the 30 s (600 ms here) since the drop.
       await alice.expectNone('member-left', 30 * GRACE_MS_PER_SEC + 300);
       await alice.expectNone('member-returned', 0);
-      expect(await new PostgresRoomStore(pool).findRoom(roomId)).toMatchObject({
-        settings: { gracePeriodSec: 30 },
-      });
+      expect(app.service.getRoom(roomId)?.settings.gracePeriodSec).toBe(30);
     });
 
     it('announces a member who stays away past the grace period as left, then as returned', async () => {
@@ -297,9 +284,9 @@ describe('WebSocket server with PostgreSQL', () => {
     expect(await alice.next('room-meta-update')).toMatchObject({
       settings: { pauseWhenMemberDrops: true },
     });
-    expect(await new PostgresRoomStore(pool).findRoom(roomId)).toMatchObject({
-      settings: { pauseWhenMemberDrops: true },
-    });
+    expect(app.service.getRoom(roomId)?.settings.pauseWhenMemberDrops).toBe(
+      true,
+    );
     const bob = await client('user_2');
     bob.send({ action: 'join-room', roomId, displayName: 'Olya' });
     await bob.next('joined');
@@ -407,30 +394,13 @@ describe('WebSocket server with PostgreSQL', () => {
     expect(resumed.state.timestamp - resumed.serverTime).toBe(1500);
   });
 
-  it("records a member's ping as activity in users.last_active", async () => {
-    const alice = await client('user_1');
-    const { roomId } = await createRoom(alice);
-    await pool.query(
-      `UPDATE users SET last_active = now() - interval '2 days' WHERE id = 'user_1'`,
-    );
-    const age = async () => {
-      const { rows } = await pool.query<{ last_active: Date }>(
-        `SELECT last_active FROM users WHERE id = 'user_1' AND room_id = $1`,
-        [roomId],
-      );
-      return Date.now() - (rows[0]?.last_active.getTime() ?? 0);
-    };
-    expect(await age()).toBeGreaterThan(60_000);
+  it('lets the owner recreate a room lost in a restart with its token, and nobody else', async () => {
+    await app.close();
+    app = await start({ ROOM_TOKEN_SECRET, REQUIRE_ROOM_TOKEN: 'true' });
 
-    alice.send({ action: 'ping', clientTime: 1 });
-    await alice.next('pong');
-    // Written after the pong, not awaited by it: poll briefly.
-    await expect.poll(age, { timeout: 2000 }).toBeLessThan(60_000);
-  });
-
-  it('keeps rooms across a server restart so clients can rejoin', async () => {
     const alice = await client('user_1');
-    const { roomId, roomName } = await createRoom(alice);
+    const { roomId, roomName, roomToken } = await createRoom(alice);
+    expect(roomToken).toEqual(expect.any(String));
     alice.send({
       action: 'update-settings',
       roomId,
@@ -439,16 +409,51 @@ describe('WebSocket server with PostgreSQL', () => {
     await alice.next('room-meta-update');
     await alice.next('room-meta-update');
 
+    // A restart loses every room: they live in memory.
     await app.close();
-    app = await start();
+    app = await start({ ROOM_TOKEN_SECRET, REQUIRE_ROOM_TOKEN: 'true' });
 
+    // Someone else cannot recreate it as theirs: no token, or the owner's token for a claim
+    // that makes them owner.
+    const mallory = await client('user_3');
+    mallory.send({
+      action: 'join-room',
+      roomId,
+      restore: { roomName, ownerId: 'user_3' },
+    });
+    expect(await mallory.next('error')).toMatchObject({ code: 'roomNotFound' });
+    mallory.send({
+      action: 'join-room',
+      roomId,
+      restore: { roomName, ownerId: 'user_3', roomToken },
+    });
+    expect(await mallory.next('error')).toMatchObject({ code: 'roomNotFound' });
+    expect(app.service.getRoom(roomId)).toBeUndefined();
+
+    // The owner recreates it from what the extension remembers, with the same code.
     const rejoined = await client('user_1');
-    rejoined.send({ action: 'join-room', roomId });
+    rejoined.send({
+      action: 'join-room',
+      roomId,
+      restore: {
+        roomName,
+        ownerId: 'user_1',
+        hosts: ['user_1'],
+        settings: { democracy: false },
+        roomToken,
+      },
+    });
     expect(await rejoined.next('joined')).toMatchObject({
       roomId,
       roomName,
       isOwner: true,
       settings: { democracy: false, startDelayMs: 1500, gracePeriodSec: 0 },
+    });
+    // And then the others join it as usual.
+    mallory.send({ action: 'join-room', roomId });
+    expect(await mallory.next('joined')).toMatchObject({
+      roomId,
+      isOwner: false,
     });
   });
 });

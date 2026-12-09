@@ -51,7 +51,7 @@ export type Room = {
   departed: Set<string>;
 };
 
-/** Runtime defaults. Migration 002 aligns the database column defaults with these. */
+/** Runtime defaults for a new room. */
 export const DEFAULT_SETTINGS: Readonly<RoomSettings> = {
   democracy: true,
   startDelayMs: 1500,

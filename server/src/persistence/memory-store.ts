@@ -7,17 +7,20 @@ type StoredRoom = {
   name: string;
   ownerId: string;
   settings: RoomSettings;
-  createdAt: Date;
 };
 
-type StoredUser = { roomId: string | null; role: MemberRole; lastActive: Date };
+/** A member of a room; a user in no room has no entry, so the map holds only members. */
+type StoredUser = { roomId: string; role: MemberRole };
 
-/** In-process RoomStore used when no DATABASE_URL is configured, and in unit tests. */
+/** The server's RoomStore: rooms, members and settings in process memory. */
 export class MemoryRoomStore implements RoomStore {
   private readonly rooms = new Map<string, StoredRoom>();
   private readonly users = new Map<string, StoredUser>();
 
-  constructor(private readonly now: () => Date = () => new Date()) {}
+  /** How many users are members of some room (for tests: nothing outlives a membership). */
+  get memberCount(): number {
+    return this.users.size;
+  }
 
   createRoom(room: {
     id: string;
@@ -28,11 +31,7 @@ export class MemoryRoomStore implements RoomStore {
     if (this.rooms.has(room.id)) {
       return Promise.reject(new Error(`Room ${room.id} already exists`));
     }
-    this.rooms.set(room.id, {
-      ...room,
-      settings: { ...room.settings },
-      createdAt: this.now(),
-    });
+    this.rooms.set(room.id, { ...room, settings: { ...room.settings } });
     return Promise.resolve();
   }
 
@@ -57,8 +56,8 @@ export class MemoryRoomStore implements RoomStore {
 
   deleteRoom(roomId: string): Promise<void> {
     this.rooms.delete(roomId);
-    for (const user of this.users.values()) {
-      if (user.roomId === roomId) user.roomId = null;
+    for (const [userId, user] of this.users) {
+      if (user.roomId === roomId) this.users.delete(userId);
     }
     return Promise.resolve();
   }
@@ -73,19 +72,13 @@ export class MemoryRoomStore implements RoomStore {
     if (!this.rooms.has(roomId)) {
       return Promise.reject(new Error(`Room ${roomId} does not exist`));
     }
-    this.users.set(userId, { roomId, role, lastActive: this.now() });
+    this.users.set(userId, { roomId, role });
     return Promise.resolve();
   }
 
   removeMember(roomId: string, userId: string): Promise<void> {
     const user = this.users.get(userId);
-    if (user?.roomId === roomId) user.roomId = null;
-    return Promise.resolve();
-  }
-
-  touchMember(roomId: string, userId: string): Promise<void> {
-    const user = this.users.get(userId);
-    if (user?.roomId === roomId) user.lastActive = this.now();
+    if (user?.roomId === roomId) this.users.delete(userId);
     return Promise.resolve();
   }
 
@@ -95,22 +88,5 @@ export class MemoryRoomStore implements RoomStore {
     const user = this.users.get(newOwnerId);
     if (user?.roomId === roomId) user.role = 'OWNER';
     return Promise.resolve();
-  }
-
-  pruneIdleRooms(cutoff: Date): Promise<number> {
-    let pruned = 0;
-    for (const room of [...this.rooms.values()]) {
-      const lastActivity = Math.max(
-        room.createdAt.getTime(),
-        ...[...this.users.values()]
-          .filter((u) => u.roomId === room.id)
-          .map((u) => u.lastActive.getTime()),
-      );
-      if (lastActivity < cutoff.getTime()) {
-        void this.deleteRoom(room.id);
-        pruned++;
-      }
-    }
-    return Promise.resolve(pruned);
   }
 }

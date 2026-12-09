@@ -2,7 +2,7 @@
   "name": "razom-server",
   "version": "1.0.0",
   "private": true,
-  "description": "WebSocket server for Разом (Razom): rooms, permissions and playback state, persisted in PostgreSQL",
+  "description": "WebSocket server for Разом (Razom): rooms, permissions and playback state, in memory",
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -11,8 +11,6 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/index.js",
     "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
-    "migrate": "node dist/db/migrate-cli.js",
-    "migrate:dev": "tsx --env-file-if-exists=.env src/db/migrate-cli.ts",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
@@ -22,7 +20,6 @@
     "smoke": "tsx scripts/smoke.ts"
   },
   "dependencies": {
-    "pg": "^8.23.1",
     "pino": "^10.4.0",
     "ws": "^8.23.0",
     "zod": "^4.6.7"
@@ -30,7 +27,6 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.20.5",
-    "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
     "eslint": "^10.15.0",
     "globals": "^17.14.0",

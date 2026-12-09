@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  ACTIVITY_TOUCH_MS,
   BUFFERING_MAX_WAIT_MS,
   ERRORS,
   RoomService,
@@ -1233,89 +1232,6 @@ describe('RoomService', () => {
         },
       ]);
       expect(conn('alice').messages).toEqual([]);
-    });
-  });
-
-  describe('touchActivity', () => {
-    let clock: number;
-    let touches: string[];
-
-    beforeEach(() => {
-      clock = NOW;
-      service = new RoomService(store, silentLogger, {
-        random: sequence(0.5, 0, 0.1, 0.2),
-        now: () => clock,
-      });
-      touches = [];
-      const touchMember = store.touchMember.bind(store);
-      store.touchMember = (roomId, userId) => {
-        touches.push(`${roomId}:${userId}`);
-        return touchMember(roomId, userId);
-      };
-    });
-
-    it('writes at most once per interval per user', async () => {
-      const { room } = await roomWith('alice', 'bob');
-      await service.touchActivity(room.id, 'alice');
-      await service.touchActivity(room.id, 'alice');
-      await service.touchActivity(room.id, 'bob');
-      clock += ACTIVITY_TOUCH_MS - 1;
-      await service.touchActivity(room.id, 'alice');
-      expect(touches).toEqual([`${room.id}:alice`, `${room.id}:bob`]);
-
-      clock += 1;
-      await service.touchActivity(room.id, 'alice');
-      expect(touches).toEqual([
-        `${room.id}:alice`,
-        `${room.id}:bob`,
-        `${room.id}:alice`,
-      ]);
-    });
-
-    it('keeps a room with pinging members from being pruned', async () => {
-      const DAY_MS = 24 * 60 * 60_000;
-      let storeClock = NOW;
-      const timedStore = new MemoryRoomStore(() => new Date(storeClock));
-      const timed = new RoomService(timedStore, silentLogger, {
-        random: sequence(0.5, 0, 0.1, 0.2),
-        now: () => storeClock,
-      });
-      const live = await timed.createRoom(
-        'alice',
-        new FakeConnection(),
-        undefined,
-      );
-      const idle = await timed.createRoom(
-        'bob',
-        new FakeConnection(),
-        undefined,
-      );
-      if (!live || !idle) throw new Error('rooms not created');
-
-      storeClock += DAY_MS + 60_000;
-      await timed.touchActivity(live.id, 'alice');
-      expect(
-        await timedStore.pruneIdleRooms(new Date(storeClock - DAY_MS)),
-      ).toBe(1);
-      expect(await timedStore.roomExists(live.id)).toBe(true);
-      expect(await timedStore.roomExists(idle.id)).toBe(false);
-    });
-
-    it('forgets a member who left, so the map does not grow', async () => {
-      const { room, conn } = await roomWith('alice', 'bob');
-      await service.touchActivity(room.id, 'bob');
-      await service.leaveRoom(room.id, 'bob', conn('bob'));
-      await service.joinRoom(room.id, 'bob', new FakeConnection());
-      await service.touchActivity(room.id, 'bob');
-      expect(touches).toEqual([`${room.id}:bob`, `${room.id}:bob`]);
-    });
-
-    it('logs a failed write instead of rejecting', async () => {
-      const { room } = await roomWith('alice');
-      store.touchMember = () => Promise.reject(new Error('db down'));
-      await expect(
-        service.touchActivity(room.id, 'alice'),
-      ).resolves.toBeUndefined();
     });
   });
 

@@ -20,21 +20,6 @@ jobs:
   check:
     name: Lint, typecheck and test
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: videosync
-          POSTGRES_PASSWORD: videosync
-          POSTGRES_DB: videosync
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U videosync"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 20
-    env:
-      DATABASE_URL: postgres://videosync:videosync@localhost:5432/videosync
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -61,7 +46,7 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci
-      - name: Start server and PostgreSQL
+      - name: Start server
         run: docker compose up --build --detach --wait
       - name: Scripted WebSocket client
         run: npm run smoke

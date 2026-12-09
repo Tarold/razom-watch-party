@@ -242,41 +242,6 @@ describe('WebSocket server', () => {
       release();
       await bob.next('joined');
     });
-
-    it('answers a ping before recording activity, without waiting for storage', async () => {
-      const alice = await client('alice');
-      alice.send({ action: 'create-room' });
-      const { roomId } = await alice.next('joined');
-
-      const touched: string[] = [];
-      // A write that never finishes: the pong and later messages must not wait for it.
-      store.touchMember = (room, userId) => {
-        touched.push(`${room}:${userId}`);
-        return new Promise<void>(() => {});
-      };
-
-      alice.send({ action: 'ping', clientTime: 1 });
-      expect(await alice.next('pong')).toMatchObject({ clientTime: 1 });
-      expect(touched).toEqual([`${roomId}:alice`]);
-
-      alice.send({ action: 'get-state', roomId });
-      await alice.next('sync-video');
-      alice.send({ action: 'ping', clientTime: 2 });
-      expect(await alice.next('pong')).toMatchObject({ clientTime: 2 });
-      expect(touched).toHaveLength(1); // throttled
-    });
-
-    it('records no activity for a socket that is not in a room', async () => {
-      let touches = 0;
-      store.touchMember = () => {
-        touches++;
-        return Promise.resolve();
-      };
-      const bob = await client('bob');
-      bob.send({ action: 'ping', clientTime: 1 });
-      await bob.next('pong');
-      expect(touches).toBe(0);
-    });
   });
 
   it('acks a video-update that failed validation, in order and with its id', async () => {

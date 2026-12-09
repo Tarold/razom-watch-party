@@ -60,13 +60,8 @@ type Buffering = { timer: GraceTimer | null };
 export const BUFFERING_MAX_WAIT_MS = 15_000;
 /** A paused seek further than this during a wait is a manual change that ends the wait. */
 const WAIT_SEEK_TOLERANCE_S = 0.5;
-/** Room codes are three digits (rooms.id is VARCHAR(3)); only such codes can be recreated. */
+/** Room codes are three digits; only such codes can be recreated. */
 const ROOM_ID_PATTERN = /^\d{3}$/;
-/**
- * A member's pings refresh users.last_active (which keeps a live room from being pruned as
- * idle) at most this often: pings come every 20 s, and the 24 h prune needs far less.
- */
-export const ACTIVITY_TOUCH_MS = 5 * 60_000;
 
 export type RoomServiceOptions = {
   random?: () => number;
@@ -102,8 +97,6 @@ export class RoomService {
   private readonly graceMsPerSec: number;
   /** Pending grace periods by room, then user: when one fires, that member has left. */
   private readonly graceTimers = new Map<string, Map<string, GraceTimer>>();
-  /** When each member's last_active was last written by touchActivity; dropped when they leave. */
-  private readonly lastTouched = new Map<string, number>();
   /** Rooms waiting for dropped members, by room id. */
   private readonly waits = new Map<string, Wait>();
   /** Members whose player is buffering, by room, then user. */
@@ -236,23 +229,6 @@ export class RoomService {
   }
 
   /**
-   * A ping from a member of `roomId`: marks them active in storage, at most once per
-   * ACTIVITY_TOUCH_MS. Never rejects (a failed write is logged and retried after the same
-   * interval), so callers may fire and forget it.
-   */
-  async touchActivity(roomId: string, userId: string): Promise<void> {
-    const now = this.now();
-    const last = this.lastTouched.get(userId);
-    if (last !== undefined && now - last < ACTIVITY_TOUCH_MS) return;
-    this.lastTouched.set(userId, now);
-    try {
-      await this.store.touchMember(roomId, userId);
-    } catch (err) {
-      this.logger.error({ err, roomId, userId }, 'Failed to record activity');
-    }
-  }
-
-  /**
    * Removes a member at once (an explicit leave, or the end of a grace period). When
    * `connection` is given, the member is only removed if it is still that socket, so a stale
    * socket closing cannot evict a user who already reconnected.
@@ -333,7 +309,6 @@ export class RoomService {
 
     this.cancelGrace(roomId, userId);
     room.members.delete(userId);
-    this.lastTouched.delete(userId);
     const buffered = this.forgetBuffering(roomId, userId);
     try {
       if (room.members.size === 0) {
@@ -690,7 +665,6 @@ export class RoomService {
     for (const roomId of [...this.buffering.keys()])
       this.forgetBuffering(roomId);
     this.rooms.clear();
-    this.lastTouched.clear();
   }
 
   private stateMessage(room: Room): ServerMessage {

@@ -2,7 +2,7 @@
 
 ## Testing
 
-- Server: `cd server && npm test` (unit), `npm run test:integration` (needs Postgres), `npm run lint && npm run typecheck`.
+- Server: `cd server && npm test` (unit), `npm run test:integration` (real server over WebSocket), `npm run lint && npm run typecheck`.
 - Extension units: `node --test tests/extension/*.test.cjs`.
 - End to end, no manual testing: `cd e2e && npm test` runs real Chromium users with the
   extension against the real server and a test video site. Read `e2e/README.md` before writing

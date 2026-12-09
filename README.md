@@ -2,7 +2,7 @@
 
 A Chrome extension and a small WebSocket server that keep video playback in sync between friends on **any website with an HTML5 `<video>`**, including videos embedded in iframes. Create a room, share its three-digit code, right-click a video and choose **⚡ Синхронізувати це відео** (_Sync this video_). From then on, play, pause and seek are mirrored for everyone in the room.
 
-The extension is built on Manifest V3. The server is a TypeScript service on Node.js 22 (`ws`, Zod, PostgreSQL), tested with Vitest and shipped as a Docker image.
+The extension is built on Manifest V3. The server is a TypeScript service on Node.js 22 (`ws`, Zod), tested with Vitest and shipped as a Docker image.
 
 ## Features
 
@@ -47,22 +47,21 @@ The extension is built on Manifest V3. The server is a TypeScript service on Nod
 | `extension/popup.*`           | Create or join a room, room info and settings                                                           |
 | `server/src/protocol.ts`      | Zod schemas for incoming messages and types for outgoing ones                                           |
 | `server/src/domain/`          | Room rules (permissions, ownership transfer, playback updates) and `RoomService`, which owns live rooms |
-| `server/src/persistence/`     | `RoomStore` interface with PostgreSQL and in-memory implementations                                     |
+| `server/src/persistence/`     | `RoomStore`: rooms, members, roles and settings, kept in memory                                         |
 | `server/src/ws/server.ts`     | WebSocket and HTTP layer: validation, per-socket ordering, heartbeat, `GET /health`                     |
-| `server/migrations/`          | SQL migrations, applied on startup                                                                      |
 
 ### Server design
 
-- **Split state.** Durable facts (rooms, owners, members and their roles, settings) are stored in PostgreSQL. Sockets and playback state change many times a second and mean nothing after a restart, so they stay in memory.
-- **Survives restarts.** On shutdown the server closes sockets without deleting rooms. When a client sends `join-room` for a room that is not live, it is restored from the database with its owner, hosts and settings.
+- **In memory, no database.** Rooms, owners, members and their roles, settings and playback state all live in the server's memory.
+- **Survives restarts.** A restart loses every room, so each extension reconnects and recreates its room from what it remembers: same code, owner, hosts, settings and playback position. A signed room token (`ROOM_TOKEN_SECRET`) proves the owner and hosts, so nobody else can recreate the room as theirs.
 - **Validated input.** Every message is parsed with a Zod discriminated union. Malformed messages get an `error` reply instead of crashing the handler. The protocol is unchanged, so the published extension works as is.
 - **No races.** Messages from one socket are processed in order, and operations on one room are serialised with a per-room async mutex. A join can't interleave with the deletion of the same room, and two concurrent creates never get the same code.
 - **Reconnect-safe.** If a user reconnects before their old socket closes, the late close does not remove them from the room.
-- **Operable.** Configuration comes from the environment and is validated at startup. Logs are structured JSON (pino). `GET /health` checks the database. `SIGTERM` triggers a graceful shutdown. Idle persisted rooms are pruned on startup.
+- **Operable.** Configuration comes from the environment and is validated at startup. Logs are structured JSON (pino). `GET /health` reports readiness. `SIGTERM` triggers a graceful shutdown.
 
 ## Running locally
 
-**1. Start the server.** With Docker, this starts PostgreSQL and the server:
+**1. Start the server.** With Docker:
 
 ```bash
 cd server
@@ -74,20 +73,13 @@ Or run it with Node.js 22:
 ```bash
 cd server
 npm install
-docker compose up -d postgres --wait   # or point DATABASE_URL at your own PostgreSQL
-cp .env.example .env                   # `npm run dev` loads it; production reads real env vars
-npm run dev                            # watch mode via tsx; `npm run build && npm start` for production
+cp .env.example .env   # `npm run dev` loads it; production reads real env vars
+npm run dev            # watch mode via tsx; `npm run build && npm start` for production
 ```
-
-Without `DATABASE_URL` the server still runs, but keeps rooms in memory only.
 
 | Variable              | Default            | Purpose                                                                   |
 | :-------------------- | :----------------- | :------------------------------------------------------------------------ |
 | `HOST` / `PORT`       | `0.0.0.0` / `3000` | Listen address                                                            |
-| `DATABASE_URL`        | unset              | PostgreSQL connection string. If unset, rooms are kept in memory          |
-| `DATABASE_POOL_MAX`   | `10`               | Connection pool size                                                      |
-| `MIGRATE_ON_START`    | `true`             | Apply pending migrations at startup (`npm run migrate` does it on demand) |
-| `ROOM_IDLE_TTL_HOURS` | `24`               | Persisted rooms idle for longer than this are pruned at startup           |
 | `LOG_LEVEL`           | `info`             | pino log level                                                            |
 | `ROOM_TOKEN_SECRET`   | unset (tokens off) | Signs room tokens (proof of room ownership after a restart). 16+ chars    |
 | `REQUIRE_ROOM_TOKEN`  | `false`            | Recreate rooms only with a valid token (old extensions can't); needs secret |
@@ -103,7 +95,7 @@ The extension connects to `SERVER_URL` in `extension/config.js` (`ws://localhost
 
 ## Deploying for free on Render
 
-The server needs no database for a group of friends: rooms live in memory, and if the instance restarts, each extension reconnects and recreates its room (same code, owner, settings and playback position).
+The server needs no database: rooms live in memory, and if the instance restarts, each extension reconnects and recreates its room (same code, owner, settings and playback position).
 
 1. Push this branch to GitHub. On [render.com](https://render.com) (no card needed): **New → Blueprint**, pick the repository and the `render` branch. [`render.yaml`](render.yaml) creates a free Docker web service in Frankfurt with a health check on `/health`.
 2. Once it is live, note its address, e.g. `https://razom.onrender.com`.
@@ -135,20 +127,18 @@ All commands run from `server/`:
 npm run lint              # ESLint (typescript-eslint strict, type-aware) + Prettier
 npm run typecheck         # tsc --noEmit, strict mode
 npm test                  # unit tests: room rules, RoomService, protocol, config
-npm run test:integration  # against real PostgreSQL: migrations, repository, end-to-end WebSocket flows
+npm run test:integration  # the real server over WebSocket: end-to-end flows, restart with room tokens
 npm run smoke             # scripted two-client session against a running server (SERVER_URL)
 ```
 
-Integration tests need `DATABASE_URL`. They drop and recreate the `public` schema, so point them at a throwaway database, such as the one from `docker compose up -d postgres`.
-
-GitHub Actions ([`.github/workflows/server.yml`](.github/workflows/server.yml)) runs lint, typecheck, unit and integration tests against a PostgreSQL service container, then builds the Docker image, starts the compose stack and runs the smoke client against it.
+GitHub Actions ([`.github/workflows/server.yml`](.github/workflows/server.yml)) runs lint, typecheck, unit and integration tests, then builds the Docker image, starts the compose stack and runs the smoke client against it.
 
 ## Status and roadmap
 
 Done:
 
 - server ported from a single JavaScript file to strict TypeScript, with an unchanged wire protocol;
-- rooms, members, roles and settings persisted in PostgreSQL with versioned migrations. Migration 002 aligns the old schema defaults (`democracy FALSE`, `auto_sync_url TRUE`) with the runtime defaults (democracy on, URL auto-sync off); migration 005 drops the unused `auto_sync_url` column;
+- rooms kept in memory and recreated by the extensions after a restart, with signed room tokens proving the owner (the earlier PostgreSQL storage was removed: it only duplicated this);
 - unit and integration tests, a Docker image, docker compose and CI.
 
 Planned:
@@ -158,6 +148,6 @@ Planned:
 
 ## Tech stack
 
-**Server:** TypeScript (strict) · Node.js 22 · WebSocket (`ws`) · Zod · PostgreSQL (`pg`) · pino · Vitest · ESLint · Docker · GitHub Actions
+**Server:** TypeScript (strict) · Node.js 22 · WebSocket (`ws`) · Zod · pino · Vitest · ESLint · Docker · GitHub Actions
 
 **Extension:** JavaScript · Chrome Extensions Manifest V3 (service worker, content scripts, `chrome.storage`, context menus)

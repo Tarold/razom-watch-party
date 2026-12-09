@@ -13,8 +13,8 @@ services:
     healthCheckPath: /health
     autoDeploy: true
     envVars:
-      # No DATABASE_URL: rooms live in memory. If the instance restarts, the extension
-      # reconnects and recreates its room from what it remembers.
+      # Rooms live in memory. If the instance restarts, the extension reconnects and
+      # recreates its room from what it remembers.
       - key: LOG_LEVEL
         value: info
       # Signs room tokens, which prove who owns a room when a client recreates it after a

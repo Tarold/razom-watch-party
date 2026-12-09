@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 /**
  * Signed room tokens. A token attests "room X is owned by O with hosts H": the server hands it
  * to members and accepts it back when a reconnecting client recreates a room the server lost
- * (a restart without a database). It is stateless, so it survives restarts as long as the
+ * (after a restart: rooms live in memory). It is stateless, so it survives restarts as long as the
  * secret does, and nobody without the secret can mint one for an owner of their choosing.
  */
 

@@ -20,13 +20,9 @@ import {
 const MAX_PAYLOAD_BYTES = 64 * 1024;
 const HEARTBEAT_INTERVAL_MS = 30_000;
 
-export type HealthCheck = () => Promise<boolean>;
-
 export type SyncServerOptions = {
   service: RoomService;
   logger: Logger;
-  /** Extra readiness probe (e.g. a database ping) reported by GET /health. */
-  healthCheck?: HealthCheck;
 };
 
 export type SyncServer = {
@@ -63,26 +59,19 @@ class ClientSession implements Connection {
 export function createSyncServer({
   service,
   logger,
-  healthCheck,
 }: SyncServerOptions): SyncServer {
   let shuttingDown = false;
   const httpServer = createServer((req, res) => {
-    void handleHttp(req, res);
+    handleHttp(req, res);
   });
   const wss = new WebSocketServer({
     server: httpServer,
     maxPayload: MAX_PAYLOAD_BYTES,
   });
 
-  async function handleHttp(req: IncomingMessage, res: ServerResponse) {
+  function handleHttp(req: IncomingMessage, res: ServerResponse) {
     if (req.method === 'GET' && req.url === '/health') {
-      let database: boolean;
-      try {
-        database = healthCheck ? await healthCheck() : true;
-      } catch {
-        database = false;
-      }
-      const ok = database && !shuttingDown;
+      const ok = !shuttingDown;
       res.writeHead(ok ? 200 : 503, { 'content-type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -253,17 +242,13 @@ export function createSyncServer({
           ackInvalid(session, message.payload.updateId);
         return;
       }
-      // Clock sync measures the round trip, so a ping must not wait behind database work.
+      // Clock sync measures the round trip, so a ping must not wait behind queued messages.
       if (message.action === 'ping') {
         session.send({
           action: 'pong',
           clientTime: message.clientTime,
           serverTime: Date.now(),
         });
-        // A live member's pings keep the room from being pruned. After the pong, never awaited:
-        // the write must not delay the pong or this socket's queue (it logs its own errors).
-        if (session.roomId !== null)
-          void service.touchActivity(session.roomId, message.userId);
         return;
       }
       void session

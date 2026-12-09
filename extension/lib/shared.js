@@ -126,7 +126,7 @@
     // The server is out of room codes ("try again later"): only a create gets it, and a create
     // is never retried automatically; the user retries by hand.
     noFreeRoomIds: 'fatal',
-    // A database or server failure (e.g. Postgres briefly down): may well pass. Keep retrying.
+    // A server failure: may well pass. Keep retrying.
     internal: 'retry',
     // Answer a settings change (owner only / not joined yet), e.g. from the popup between the
     // socket opening and `joined`: the join itself is unaffected.

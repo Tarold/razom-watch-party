@@ -13,8 +13,6 @@ export default defineConfig({
         test: {
           name: 'integration',
           include: ['tests/integration/**/*.test.ts'],
-          // All integration files share one database, so run them one at a time.
-          fileParallelism: false,
           hookTimeout: 30_000,
         },
       },

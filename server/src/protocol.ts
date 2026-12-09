@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { MAX_ROOM_TOKEN_LENGTH } from './domain/room-token.js';
 
-const MAX_ID_LENGTH = 50; // users.id / rooms.owner_id are VARCHAR(50)
+const MAX_ID_LENGTH = 50;
 const MAX_URL_LENGTH = 4096;
 
 export const userIdSchema = z.string().min(1).max(MAX_ID_LENGTH);

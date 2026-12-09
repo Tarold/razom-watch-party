@@ -18,8 +18,6 @@ import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
-import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright';
 import { ensureMedia } from './setup.mjs';
 import { waitFor, sleep } from './wait.mjs';
@@ -95,7 +93,6 @@ class Server {
         HOST: '127.0.0.1',
         PORT: String(this.port),
         LOG_LEVEL: 'debug',
-        DATABASE_URL: '',
         ...this.env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -382,7 +379,8 @@ export class User {
     return this.sw(`({
       socket: socket ? ['CONNECTING','OPEN','CLOSING','CLOSED'][socket.readyState] : null,
       joinPending, resyncPending, connectionLost, suspended, offlineAction,
-      roomState, syncFrame, videoUpdatesSent, videoUpdateAcks, reconnectAttempt,
+      roomState, syncFrame, reconnectAttempt, serverAcks, freshJoinPending,
+      unackedUpdates: ackTracker ? ackTracker.pendingCount : null,
     })`);
   }
 
@@ -580,47 +578,17 @@ export class User {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Postgres: a database of its own per bench (other test runs may share the server)
-
-const requireFromServer = createRequire(join(SERVER_DIR, 'package.json'));
-
-async function withAdmin(adminUrl, fn) {
-  const { Client } = requireFromServer('pg');
-  const client = new Client({ connectionString: adminUrl });
-  await client.connect();
-  try {
-    return await fn(client);
-  } finally {
-    await client.end();
-  }
-}
-
-async function createDatabase(adminUrl) {
-  const name = `razom_e2e_${randomBytes(4).toString('hex')}`;
-  await withAdmin(adminUrl, (c) => c.query(`CREATE DATABASE ${name}`));
-  const url = new URL(adminUrl);
-  url.pathname = `/${name}`;
-  return { name, url: url.toString() };
-}
-
-async function dropDatabase(adminUrl, name) {
-  await withAdmin(adminUrl, (c) => c.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)).catch(() => {});
-}
-
-// ---------------------------------------------------------------------------------------------
 // The bench
 
 /**
  * Starts the server and the site. Options:
  *   name        artifacts subfolder (default: a timestamp)
  *   serverEnv   extra env for the server, e.g. { ROOM_TOKEN_SECRET: '…16+ chars…' }
- *   postgres    true: the server stores rooms in a fresh database created on the Postgres of
- *               E2E_DATABASE_URL (dropped on close); default: rooms in memory
  */
-export async function createBench({ name, serverEnv = {}, postgres = false } = {}) {
+export async function createBench({ name, serverEnv = {} } = {}) {
   const bench = new Bench(name);
   try {
-    await bench.start(serverEnv, postgres);
+    await bench.start(serverEnv);
   } catch (err) {
     await bench.close({ failed: true });
     throw err;
@@ -644,14 +612,7 @@ class Bench {
     this.timeline('test', `NOTE ${text}`);
   }
 
-  async start(serverEnv, postgres) {
-    if (postgres) {
-      this.adminDbUrl = process.env.E2E_DATABASE_URL;
-      if (!this.adminDbUrl) throw new Error('postgres: true needs E2E_DATABASE_URL');
-      this.db = await createDatabase(this.adminDbUrl);
-      serverEnv = { DATABASE_URL: this.db.url, ...serverEnv };
-      this.note(`database ${this.db.name}`);
-    }
+  async start(serverEnv) {
     this.sitePort = await freePort();
     this.site = await startSite(this.sitePort, (line) => this.timeline('site', line));
     this.server = new Server({ port: await freePort(), env: serverEnv, logFile: join(this.artifacts, 'server.log'), timeline: this.timeline });
@@ -676,7 +637,6 @@ class Bench {
     for (const u of this.users) await u.close();
     await this.server?.stop();
     await new Promise((r) => (this.site ? this.site.close(r) : r()));
-    if (this.db) await dropDatabase(this.adminDbUrl, this.db.name);
     if (failed) console.error(`e2e artifacts: ${this.artifacts}`);
   }
 }

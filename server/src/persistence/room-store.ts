@@ -11,9 +11,9 @@ export type PersistedRoom = {
 };
 
 /**
- * Durable storage for rooms, memberships and settings. Live sockets and playback state are
- * deliberately kept out of it: they change many times per second and are meaningless after
- * a restart.
+ * Storage for rooms, memberships and settings, kept apart from live sockets and playback
+ * state. In memory only (MemoryRoomStore): after a restart, clients recreate their rooms
+ * (see the room tokens in room-token.ts).
  */
 export interface RoomStore {
   createRoom(room: {
@@ -29,9 +29,5 @@ export interface RoomStore {
   /** Adds a user to a room (moving them out of any previous room) with the given role. */
   addMember(roomId: string, userId: string, role: MemberRole): Promise<void>;
   removeMember(roomId: string, userId: string): Promise<void>;
-  /** Marks a member of the room as active now (users.last_active), so the room is not pruned. */
-  touchMember(roomId: string, userId: string): Promise<void>;
   transferOwnership(roomId: string, newOwnerId: string): Promise<void>;
-  /** Deletes rooms with no creation or join activity since `cutoff`. Returns how many. */
-  pruneIdleRooms(cutoff: Date): Promise<number>;
 }
