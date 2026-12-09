@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Test video</title>
+<style>body{margin:0;background:#111;color:#ddd;font:14px sans-serif} video{width:640px;height:360px;display:block}</style>
+</head>
+<body>
+<!-- ?v=<name> makes a distinct video (its own src and title); ?autoplay=1 starts it muted -->
+<video id="video" controls playsinline preload="auto"></video>
+<p id="label"></p>
+<script>
+  const q = new URLSearchParams(location.search);
+  const v = q.get('v') || 'a';
+  document.title = `Test video ${v}`;
+  document.getElementById('label').textContent = `video ${v}`;
+  const video = document.getElementById('video');
+  video.src = `/media/${encodeURIComponent(v)}.webm`;
+  if (q.get('autoplay') === '1') { video.muted = true; video.autoplay = true; }
+  // A playlist: /video.html?next=b switches the same element to video b at the end.
+  if (q.get('next')) video.addEventListener('ended', () => {
+    video.src = `/media/${encodeURIComponent(q.get("next"))}.webm`;
+    document.title = `Test video ${q.get('next')}`;
+    video.play();
+  });
+</script>
+</body>
+</html>

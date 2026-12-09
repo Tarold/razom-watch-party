@@ -1,0 +1,17 @@
+{
+  "name": "razom-e2e",
+  "private": true,
+  "description": "End-to-end test bench: real Chromium with the extension, the local server and a test video site",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "node lib/setup.mjs",
+    "test": "node --test --test-concurrency=1 --test-reporter=spec 'scenarios/*.test.mjs'",
+    "test:headed": "HEADED=1 node --test --test-concurrency=1 --test-reporter=spec 'scenarios/*.test.mjs'"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}
