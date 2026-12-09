@@ -76,6 +76,19 @@ test('resyncJumpLabel: signed whole seconds past the threshold, else null', () =
   assert.equal(shared.resyncJumpLabel(NaN, 1), null);
 });
 
+test('seekIsEcho: a seek is ours only where our changes sent the video', () => {
+  // Landed on our own target (a remote state being applied), or where the room is.
+  assert.equal(shared.seekIsEcho(0.02, [0, null], 1), true);
+  assert.equal(shared.seekIsEcho(41.6, [null, 42], 1), true);
+  assert.equal(shared.seekIsEcho(12.3, [12, 40], 1), true);
+  // Anywhere else: the user's seek, even inside the remote window.
+  assert.equal(shared.seekIsEcho(30, [0, 0], 1), false);
+  assert.equal(shared.seekIsEcho(30, [null, null], 1), false);
+  assert.equal(shared.seekIsEcho(30, [NaN, 28.5], 1), false);
+  // No position to tell the room: nothing to send.
+  assert.equal(shared.seekIsEcho(NaN, [0], 1), true);
+});
+
 test('waitingNames lists the awaited members except us', () => {
   const someone = 'someone';
   assert.equal(shared.waitingNames([{ userId: 'b', displayName: 'Olya' }], 'a', someone), 'Olya');

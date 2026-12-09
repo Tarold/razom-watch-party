@@ -16,6 +16,7 @@ const {
   formatPosition,
   FAILED_SHOWN_MS,
   memberNotice,
+  seekIsEcho,
 } = RazomShared;
 const overlays = RC.overlays;
 const { showToast } = overlays;
@@ -79,6 +80,21 @@ function isRemote() {
   return remoteHolds > 0 || Date.now() < remoteUntil;
 }
 
+/** Where our own last seek (a remote state being applied) sent the video. */
+let remoteSeekTarget = null;
+
+/**
+ * True if a player event is the echo of our own change, not the user's. Inside a remote window
+ * every play, pause and speed change counts as ours, but a seek only if it ended where we sent
+ * the video (or where the room is): a seek anywhere else is the user's, even then.
+ */
+function isOwnEvent(type, video) {
+  if (!isRemote()) return false;
+  if (type !== 'seeked') return true;
+  const room = roomState ? expectedPosition(roomState) : null;
+  return seekIsEcho(video.currentTime, [remoteSeekTarget, room], ECHO_TOLERANCE_S);
+}
+
 // --- Playback clock ---
 // Room state timestamps are on the server clock; the service worker measures our offset to it.
 const DRIFT_CHECK_MS = 1000;
@@ -102,6 +118,13 @@ let roomState = null;
  * play/pause/seek so the server can tell whether someone's change crossed it.
  */
 let appliedVersion = null;
+/**
+ * Our re-request of the room's state after its first one (see applyRemoteStatus): its reply
+ * shows the room as it was then, so it must not undo what the user did meanwhile.
+ * { version, until, userActed }, or null.
+ */
+let rerequest = null;
+const REREQUEST_GUARD_MS = 5000;
 let driftTimer = null;
 let nudging = false;
 let lastCorrectionSeekAt = 0;
@@ -175,6 +198,12 @@ function matchesRoom(status) {
 
 function seekAsRemote(video, second) {
   markRemote();
+  remoteSeekTo(video, second);
+}
+
+/** Moves the video to the room's position (an echo-to-be: see isOwnEvent). */
+function remoteSeekTo(video, second) {
+  remoteSeekTarget = second;
   video.currentTime = second;
 }
 
@@ -454,6 +483,10 @@ document.addEventListener(
 
 // --- Which video is this ---
 let attachedKey = null; // identity of the video we synced; an ad in the same player differs
+// A seek the user made while we waited for the room's first state (isInitializing), on a video
+// they synced themselves: their position, kept over that state (see applyRemoteStatus).
+let userSeeksBeforeState = false;
+let initSeek = null;
 let suspended = false; // the service worker says our video is not the room's
 const reportedKeys = new Set();
 const listenedVideos = new WeakSet();
@@ -519,6 +552,8 @@ function onMediaEvent(event) {
 function announceChange(video, key) {
   attachedKey = key;
   isInitializing = true;
+  userSeeksBeforeState = false; // the player's own switch: its seeks are not the user's
+  initSeek = null;
   safeSendMessage({
     action: 'video-changed',
     info: describeVideo(video),
@@ -634,19 +669,34 @@ function attachListeners(video, explicit = true) {
 
   // Local events are not sent until the first server state is applied.
   isInitializing = true;
+  userSeeksBeforeState = explicit;
+  initSeek = null;
+  rerequest = null;
 
   const eventHandler = (event) => {
-    // Our own (remote) change, no server state yet, or not the active video (after detach).
-    if (isRemote() || isInitializing || warming || event.target !== activeVideo) return;
+    // Not the active video (after detach), or our own muted warm-up.
+    if (warming || event.target !== activeVideo) return;
+    if (isInitializing) {
+      // No server state yet: only a seek is kept, and applied over the first state.
+      if (
+        event.type === 'seeked' &&
+        userSeeksBeforeState &&
+        !suspended &&
+        onAttachedVideo() &&
+        !isOwnEvent(event.type, activeVideo)
+      ) {
+        initSeek = activeVideo.currentTime;
+      }
+      return;
+    }
+    // Our own (remote) change.
+    if (isOwnEvent(event.type, activeVideo)) return;
     if (suspended || !onAttachedVideo()) return;
     // A player cancelling our start (and failing its own) must not pause everyone.
     if (event.type === 'pause' && !playedSinceStart && Date.now() < startingUntil) return;
 
     // Without democracy only the owner and hosts control playback (same rule as the server).
-    if (
-      !isOwner &&
-      !RazomShared.canControlPlayback({ settings: roomSettings, ownerId, hosts, userId: myUserId })
-    ) {
+    if (!mayControlPlayback()) {
       // Our player moved anyway: put it back where the room is.
       snapBackToRoom();
       return;
@@ -674,23 +724,15 @@ function attachListeners(video, explicit = true) {
       return;
     }
 
+    // The re-requested state, if still on its way, is older than this.
+    if (rerequest) rerequest.userActed = true;
+
     setTimeout(() => {
-      if (isRemote() || isInitializing || !activeVideo) return;
+      if (isInitializing || !activeVideo || isOwnEvent(event.type, activeVideo)) return;
       if (suspended || !onAttachedVideo()) return;
 
       if (warming) return;
-      const status = currentStatus(activeVideo);
-      // Our own drift corrections and remote changes that already match the room are not news.
-      if (matchesRoom(status)) return;
-      cancelScheduledStart();
-      const delay = startDelayMs();
-      if (isPlayingStatus(status) && delay > 0) {
-        // Everyone, us included, starts at the same moment, once the stream had time to load.
-        status.timestamp = serverNow() + delay;
-        scheduleStart(activeVideo, status.second, status.timestamp);
-      }
-      roomState = status;
-      safeSendMessage({ action: 'update-status', status: status, baseVersion: appliedVersion });
+      sendLocalStatus();
     }, 100);
   };
 
@@ -737,6 +779,30 @@ function attachListeners(video, explicit = true) {
 }
 
 // --- Sync Logic ---
+
+/** Whether we may play / pause / seek for the room (the same rule as the server's). */
+function mayControlPlayback() {
+  return (
+    isOwner ||
+    RazomShared.canControlPlayback({ settings: roomSettings, ownerId, hosts, userId: myUserId })
+  );
+}
+
+/** Tells the room where the user put our player (play, pause, seek, speed). */
+function sendLocalStatus() {
+  const status = currentStatus(activeVideo);
+  // Our own drift corrections and remote changes that already match the room are not news.
+  if (matchesRoom(status)) return;
+  cancelScheduledStart();
+  const delay = startDelayMs();
+  if (isPlayingStatus(status) && delay > 0) {
+    // Everyone, us included, starts at the same moment, once the stream had time to load.
+    status.timestamp = serverNow() + delay;
+    scheduleStart(activeVideo, status.second, status.timestamp);
+  }
+  roomState = status;
+  safeSendMessage({ action: 'update-status', status: status, baseVersion: appliedVersion });
+}
 
 // --- Starting together ---
 let startTimer = null;
@@ -843,7 +909,7 @@ function showUnmutePrompt(video) {
 function scheduleStart(video, second, at) {
   cancelScheduledStart();
   markRemote();
-  if (Math.abs(video.currentTime - second) > PAUSED_SEEK_THRESHOLD_S) video.currentTime = second;
+  if (Math.abs(video.currentTime - second) > PAUSED_SEEK_THRESHOLD_S) remoteSeekTo(video, second);
   video.pause();
   warmUp(video);
   showCountdown(video, at);
@@ -880,7 +946,7 @@ function warmUp(video) {
       .finally(() => {
         video.muted = muted;
         if (roomState && !isPlayingStatus(roomState)) {
-          video.currentTime = roomState.second;
+          remoteSeekTo(video, roomState.second);
         }
         setTimeout(() => {
           warming = false;
@@ -905,11 +971,26 @@ function applyRemoteStatus(serverState, afterReconnect = false, movedOn = false)
 
   // The first server state applied: local events count from now on.
   const firstState = isInitializing;
+  // The user seeked while this state was on its way (or is seeking right now: its 'seeked' is
+  // still to come): their position stands and is sent to the room below (a paused room only:
+  // joining a playing one is catching up with it).
+  const keepUserSeek =
+    firstState &&
+    (initSeek !== null || (userSeeksBeforeState && activeVideo.seeking)) &&
+    !isPlayingStatus(serverState) &&
+    mayControlPlayback() &&
+    Math.abs(activeVideo.currentTime - serverState.second) >= ECHO_TOLERANCE_S;
+  initSeek = null;
   if (isInitializing) {
     console.log('Initial sync complete ✅');
     isInitializing = false;
     showToast(t('toastSynced'));
-    safeSendMessage({ action: 'request-server-state' });
+    // Asked again in case this one is outdated; not when we send ours: its reply, sent
+    // before the server got ours, would put the user's seek back.
+    if (!keepUserSeek) {
+      rerequest = { version: appliedVersion, until: Date.now() + REREQUEST_GUARD_MS, userActed: false };
+      safeSendMessage({ action: 'request-server-state' });
+    }
   }
 
   markRemote();
@@ -929,8 +1010,8 @@ function applyRemoteStatus(serverState, afterReconnect = false, movedOn = false)
   const jump = afterReconnect && !movedOn && !firstState
     ? resyncJumpLabel(target - activeVideo.currentTime, SEEK_THRESHOLD_S)
     : null;
-  if (delta > threshold) {
-    activeVideo.currentTime = target;
+  if (delta > threshold && !keepUserSeek) {
+    remoteSeekTo(activeVideo, target);
   }
   if (jump) showToast(t('toastResynced', jump));
   if (showMovedOn) showToast(t('toastRoomMovedOn', formatPosition(target)));
@@ -948,6 +1029,27 @@ function applyRemoteStatus(serverState, afterReconnect = false, movedOn = false)
     warmUp(activeVideo);
   }
   markRemote(); // the 500 ms window counts from the end of the changes above
+  if (keepUserSeek) sendLocalStatus();
+}
+
+/**
+ * True for the reply to our re-request (the room unchanged since its first state: the same
+ * version) when the user changed our player meanwhile: applying it would undo that change.
+ * The first server state of that version ends the guard either way.
+ */
+function isStaleRerequestReply(version) {
+  const r = rerequest;
+  if (!r) return false;
+  if (Date.now() > r.until) {
+    rerequest = null;
+    return false;
+  }
+  const same = Boolean(version && r.version) &&
+    version.epoch === r.version.epoch &&
+    version.seq === r.version.seq;
+  if (!same) return false;
+  rerequest = null;
+  return r.userActed;
 }
 
 // --- Message Listener ---
@@ -1029,6 +1131,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === 'apply-status') {
     // Our own changes come back from the server: skip them, except the server's own states.
     const apply = (userId) => {
+      if (msg.initiatorId === 'server' && isStaleRerequestReply(msg.version)) return;
       if (msg.initiatorId !== userId || msg.initiatorId === 'server') {
         appliedVersion = msg.version || null;
         applyRemoteStatus(msg.status, Boolean(msg.afterReconnect), Boolean(msg.movedOn));

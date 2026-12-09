@@ -198,6 +198,17 @@
   }
 
   /**
+   * Whether a seek that ended at `second` while we were applying the room's state is just
+   * the echo of that: it landed (within `toleranceS`) on one of `ours`, the positions our own
+   * changes aimed at (null / non-finite entries are skipped). A seek anywhere else is the
+   * user's, even inside that window.
+   */
+  function seekIsEcho(second, ours, toleranceS) {
+    if (!Number.isFinite(second)) return true; // nothing to tell the room
+    return ours.some((p) => Number.isFinite(p) && Math.abs(second - p) < toleranceS);
+  }
+
+  /**
    * Who the room waits for (the server's `waiting` users), as one line of names for
    * "Waiting for …": us left out, unnamed members as `someone` (once), duplicates once.
    * Null when there is nobody to wait for.
@@ -502,6 +513,7 @@
     errorText,
     secondsUntil,
     resyncJumpLabel,
+    seekIsEcho,
     waitingNames,
     memberNotice,
     BUFFERING_REPORT_DELAY_MS,
