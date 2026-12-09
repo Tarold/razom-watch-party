@@ -35,6 +35,12 @@
   "btnNewTab": {
     "message": "In a new tab"
   },
+  "btnSync": {
+    "message": "Sync"
+  },
+  "bannerAckMissing": {
+    "message": "The server didn't confirm your last play/pause/seek: the video may be out of sync with the room."
+  },
   "btnLater": {
     "message": "Later"
   },
@@ -55,6 +61,12 @@
   },
   "toastSynced": {
     "message": "In sync ✅"
+  },
+  "toastResynced": {
+    "message": "Synced ($1 s)"
+  },
+  "toastRoomMovedOn": {
+    "message": "The room moved on to $1, synced"
   },
   "createRoom": {
     "message": "Create a room"
@@ -116,6 +128,15 @@
   "startDelay": {
     "message": "Start delay, s"
   },
+  "gracePeriod": {
+    "message": "Wait for a dropped member, s"
+  },
+  "gracePeriodOff": {
+    "message": "Off"
+  },
+  "gracePeriodHint": {
+    "message": "How long someone whose connection dropped still counts as here. Back in time, and nobody sees them leave"
+  },
   "unsync": {
     "message": "Unsync the video"
   },
@@ -166,5 +187,65 @@
   },
   "unmutePrompt": {
     "message": "🔇 The browser muted it — click for sound"
+  },
+  "connLost": {
+    "message": "⚠ Connection lost — reconnecting…"
+  },
+  "connRetryIn": {
+    "message": "Next try in $1 s"
+  },
+  "connRetryNow": {
+    "message": "Trying now…"
+  },
+  "connBack": {
+    "message": "✓ Back together"
+  },
+  "toastMemberLeft": {
+    "message": "$1 disconnected"
+  },
+  "toastMemberBack": {
+    "message": "$1 is back"
+  },
+  "memberSomeone": {
+    "message": "Someone"
+  },
+  "prefDisplayName": {
+    "message": "Your name"
+  },
+  "prefDisplayNameHint": {
+    "message": "Shown to the others when you drop or come back"
+  },
+  "rejoinRoom": {
+    "message": "Rejoin room “$1”?"
+  },
+  "rejoin": {
+    "message": "Rejoin"
+  },
+  "errIdentityMismatch": {
+    "message": "Your user id changed during the session"
+  },
+  "connFailed": {
+    "message": "⚠ Can't reconnect"
+  },
+  "cantReconnect": {
+    "message": "Can't reconnect: $1"
+  },
+  "pauseWhenMemberDrops": {
+    "message": "Pause while a dropped member is away"
+  },
+  "pauseWhenMemberDropsHint": {
+    "message": "When someone's connection drops (after the wait above), pause for everyone and start again with the countdown once they are back. Also waits up to 15 s for someone whose video is buffering. Host-only rooms: hosts only"
+  },
+  "waitingFor": {
+    "message": "Waiting for $1…"
+  },
+  "bufferingOne": {
+    "message": "$1 is buffering…"
+  },
+  "bufferingMany": {
+    "message": "$1 are buffering…"
+  },
+  "waitingSomeone": {
+    "message": "someone"
   }
 }

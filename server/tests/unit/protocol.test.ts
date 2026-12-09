@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { parseClientMessage } from '../../src/protocol.js';
+import {
+  parseClientMessage,
+  playbackVersionSchema,
+} from '../../src/protocol.js';
 
 describe('parseClientMessage', () => {
   it('accepts create-room as sent by the extension', () => {
@@ -18,6 +21,27 @@ describe('parseClientMessage', () => {
         payload: { url: 'https://x.example' },
       },
     });
+  });
+
+  it('trims a display name, drops a blank one and caps its length', () => {
+    const join = (displayName: unknown) =>
+      parseClientMessage(
+        JSON.stringify({
+          action: 'join-room',
+          userId: 'u',
+          roomId: '123',
+          displayName,
+        }),
+      );
+    const nameOf = (r: ReturnType<typeof parseClientMessage>) =>
+      r.ok && r.message.action === 'join-room'
+        ? r.message.displayName
+        : 'rejected';
+    expect(nameOf(join('  Olya '))).toBe('Olya');
+    expect(nameOf(join('   '))).toBeUndefined();
+    expect(nameOf(join('x'.repeat(40)))).toBe('x'.repeat(32));
+    expect(nameOf(join(42))).toBe('rejected');
+    expect(nameOf(join('x'.repeat(201)))).toBe('rejected');
   });
 
   it('accepts video-update with a player state', () => {
@@ -63,6 +87,45 @@ describe('parseClientMessage', () => {
       });
     expect(parseClientMessage(msg(1500)).ok).toBe(true);
     expect(parseClientMessage(msg(60_000)).ok).toBe(false);
+  });
+
+  it('accepts buffering only as a boolean for a room', () => {
+    const msg = (payload: unknown, roomId: unknown = '123') =>
+      JSON.stringify({ action: 'buffering', userId: 'u', roomId, payload });
+    for (const ok of [true, false])
+      expect(parseClientMessage(msg({ buffering: ok })).ok).toBe(true);
+    for (const bad of [1, 'true', null, undefined])
+      expect(parseClientMessage(msg({ buffering: bad })).ok).toBe(false);
+    expect(parseClientMessage(msg(undefined)).ok).toBe(false);
+    expect(parseClientMessage(msg({ buffering: true }, null)).ok).toBe(false);
+  });
+
+  it('accepts only the offered grace periods', () => {
+    const msg = (gracePeriodSec: unknown) =>
+      JSON.stringify({
+        action: 'update-settings',
+        userId: 'u',
+        roomId: '123',
+        payload: { settings: { gracePeriodSec } },
+      });
+    for (const ok of [0, 10, 30, 60])
+      expect(parseClientMessage(msg(ok)).ok).toBe(true);
+    for (const bad of [5, 15, 61, 120, -10, 10.5, '10', null])
+      expect(parseClientMessage(msg(bad)).ok).toBe(false);
+  });
+
+  it('accepts pauseWhenMemberDrops only as a boolean', () => {
+    const msg = (pauseWhenMemberDrops: unknown) =>
+      JSON.stringify({
+        action: 'update-settings',
+        userId: 'u',
+        roomId: '123',
+        payload: { settings: { pauseWhenMemberDrops } },
+      });
+    for (const ok of [true, false])
+      expect(parseClientMessage(msg(ok)).ok).toBe(true);
+    for (const bad of [1, 'true', null])
+      expect(parseClientMessage(msg(bad)).ok).toBe(false);
   });
 
   it('strips unknown settings keys', () => {
@@ -143,5 +206,23 @@ describe('parseClientMessage', () => {
       }),
     );
     expect(join.ok).toBe(false);
+  });
+});
+
+describe('playbackVersionSchema', () => {
+  it('accepts an epoch and a non-negative whole count, nothing else', () => {
+    expect(
+      playbackVersionSchema.safeParse({ epoch: 'e', seq: 0 }).success,
+    ).toBe(true);
+    expect(playbackVersionSchema.safeParse({ epoch: '', seq: 0 }).success).toBe(
+      false,
+    );
+    expect(
+      playbackVersionSchema.safeParse({ epoch: 'e', seq: -1 }).success,
+    ).toBe(false);
+    expect(
+      playbackVersionSchema.safeParse({ epoch: 'e', seq: 1.5 }).success,
+    ).toBe(false);
+    expect(playbackVersionSchema.safeParse({ seq: 1 }).success).toBe(false);
   });
 });

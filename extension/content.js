@@ -8,7 +8,15 @@ if (typeof RazomShared === 'undefined') return;
 // content/*.js are listed (and injected) before this file too: overlays, video detection, steering.
 const RC = typeof RazomContent === 'undefined' ? null : RazomContent;
 if (!RC || !RC.overlays || !RC.detect || !RC.steer) return;
-const { t, MIN_EPISODE_S } = RazomShared;
+const {
+  t,
+  MIN_EPISODE_S,
+  connectionOverlayState,
+  resyncJumpLabel,
+  formatPosition,
+  FAILED_SHOWN_MS,
+  memberNotice,
+} = RazomShared;
 const overlays = RC.overlays;
 const { showToast } = overlays;
 const {
@@ -89,6 +97,11 @@ const ECHO_TOLERANCE_S = 1.0;
 let clockOffset = 0;
 /** Last known room state { playerStatus, second, timestamp } on the server clock. */
 let roomState = null;
+/**
+ * The room version of the last room state applied here (null if unknown): sent with our
+ * play/pause/seek so the server can tell whether someone's change crossed it.
+ */
+let appliedVersion = null;
 let driftTimer = null;
 let nudging = false;
 let lastCorrectionSeekAt = 0;
@@ -98,7 +111,21 @@ let baseRate = 1;
 let lastSetRate = null;
 
 chrome.storage.local.get(
-  ['clock', 'settings', 'isOwner', 'ownerId', 'hosts', 'myUserId', 'roomId'],
+  [
+    'clock',
+    'settings',
+    'isOwner',
+    'ownerId',
+    'hosts',
+    'myUserId',
+    'roomId',
+    'connected',
+    'reconnecting',
+    'reconnectAt',
+    'connectionFailed',
+    'waiting',
+    'buffering',
+  ],
   (res) => {
     const fresh = (key) => !changedBeforeLoad.has(key);
     if (fresh('clock') && res.clock && typeof res.clock.offset === 'number') {
@@ -109,8 +136,15 @@ chrome.storage.local.get(
     if (fresh('ownerId')) ownerId = res.ownerId || null;
     if (fresh('hosts')) hosts = Array.isArray(res.hosts) ? res.hosts : [];
     if (fresh('myUserId')) myUserId = res.myUserId;
+    for (const key of ['connected', 'reconnecting', 'reconnectAt']) {
+      if (fresh(key)) connStatus[key] = res[key];
+    }
+    if (fresh('connectionFailed')) setConnectionFailed(res.connectionFailed);
+    if (fresh('waiting')) waitingUsers = res.waiting || null;
+    if (fresh('buffering')) bufferingUsers = res.buffering || null;
     cacheLoaded = true;
     if (fresh('roomId')) setInRoom(res.roomId, 500);
+    updateConnectionOverlay();
   },
 );
 
@@ -205,13 +239,58 @@ function correctDrift() {
 
 function startDriftCorrection() {
   stopDriftCorrection();
-  driftTimer = setInterval(correctDrift, DRIFT_CHECK_MS);
+  driftTimer = setInterval(() => {
+    correctDrift();
+    checkBuffering();
+  }, DRIFT_CHECK_MS);
 }
 
+/** Also ends a reported stall: the video it was about stops being synced (or is replaced). */
 function stopDriftCorrection() {
   if (driftTimer) clearInterval(driftTimer);
   driftTimer = null;
   stopNudge(activeVideo);
+  bufferingReporter.recovered();
+}
+
+// --- Buffering: a stall over 1.5 s is told to the room (the others see "Olya is buffering…") ---
+/**
+ * Whether our video's stall matters to the room: the synced video, joined, while the room
+ * plays (not before a common start, not while it is paused) and the video wants to play but
+ * has no data. Stalls after seeks count too (ours or the user's): the room is waiting either way.
+ */
+function stallCounts() {
+  const video = activeVideo;
+  return (
+    Boolean(video) &&
+    inRoom &&
+    !suspended &&
+    !isInitializing &&
+    onAttachedVideo() &&
+    !startTimer &&
+    Boolean(roomState) &&
+    isPlayingStatus(roomState) &&
+    roomState.timestamp <= serverNow() &&
+    !video.paused &&
+    video.readyState < 3 // HAVE_FUTURE_DATA
+  );
+}
+
+const bufferingReporter = RazomShared.createBufferingReporter({
+  report: (value) => safeSendMessage({ action: 'buffering', buffering: value }),
+  stillStalled: stallCounts,
+});
+
+/**
+ * Once a second: a reported stall is over when the video has data again, even without a
+ * playing / canplay event (the room paused for us meanwhile), or when it is not ours any more.
+ */
+function checkBuffering() {
+  if (!bufferingReporter.reported) return;
+  const video = activeVideo;
+  if (!video || !inRoom || suspended || !onAttachedVideo() || video.readyState >= 3) {
+    bufferingReporter.recovered();
+  }
 }
 
 // --- Helpers ---
@@ -231,6 +310,112 @@ function safeSendMessage(message) {
 
 // Toasts, banner, join overlay, unmute prompt and countdown: content/overlays.js.
 
+// --- Connection state over the synced video (the service worker keeps it in storage) ---
+const BACK_SHOWN_MS = 2000;
+/** { connected, reconnecting, reconnectAt } as last stored by the service worker. */
+const connStatus = { connected: false, reconnecting: false, reconnectAt: null };
+let connView = 'hidden'; // 'hidden' | 'down' | 'back' | 'failed': see connectionOverlayState
+let backTimer = null;
+/** The service worker gave up reconnecting: { code, message, at }, or null. */
+let connFailed = null;
+let failedTimer = null;
+/**
+ * The video we were synced to when it was detached: giving up also leaves the room, which
+ * detaches the video, and "Can't reconnect" is still shown over it for a while.
+ */
+let detachedVideo = null;
+let detachedAt = 0;
+
+function setConnectionFailed(failed) {
+  connFailed = failed && typeof failed.at === 'number' ? failed : null;
+  clearTimeout(failedTimer);
+  failedTimer = null;
+  if (!connFailed) return;
+  // Hidden again once FAILED_SHOWN_MS has passed (connectionOverlayState checks the time).
+  const left = connFailed.at + FAILED_SHOWN_MS - Date.now();
+  if (left > 0) {
+    failedTimer = setTimeout(() => {
+      failedTimer = null;
+      updateConnectionOverlay();
+    }, left + 50);
+  }
+}
+
+// --- "Waiting for Olya…": the room paused for a dropped member (the service worker stores who) ---
+/** The server's `waiting` users ({ userId, displayName }), or null. */
+let waitingUsers = null;
+
+/** Other members whose player is buffering ({ userId, displayName }), or null. */
+let bufferingUsers = null;
+
+/** "Waiting for Olya…" and / or "Petro is buffering…" over our synced video, or nothing. */
+function updateWaitingNotice() {
+  const notice = inRoom
+    ? memberNotice(waitingUsers, bufferingUsers, myUserId, {
+        waiting: t('waitingSomeone'),
+        buffering: t('memberSomeone'),
+      })
+    : null;
+  if (!notice || !activeVideo) {
+    overlays.hideWaiting();
+    return;
+  }
+  const parts = [];
+  if (notice.waiting) parts.push(t('waitingFor', notice.waiting));
+  if (notice.buffering) {
+    parts.push(t(notice.bufferingMany ? 'bufferingMany' : 'bufferingOne', notice.buffering));
+  }
+  overlays.showWaiting(activeVideo, parts.join(' · '));
+}
+
+/**
+ * Shows "Connection lost" / "Back together" / "Can't reconnect" over our synced video, or hides
+ * it; the waiting notice follows the same video, so it is updated here too.
+ */
+function updateConnectionOverlay() {
+  updateWaitingNotice();
+  const next = connectionOverlayState(connView, {
+    inRoom,
+    ...connStatus,
+    failedAt: connFailed ? connFailed.at : null,
+    now: Date.now(),
+  });
+  if (next !== 'back' && backTimer) {
+    clearTimeout(backTimer);
+    backTimer = null;
+  }
+  if (next === 'back' && connView !== 'back') {
+    backTimer = setTimeout(() => {
+      backTimer = null;
+      connView = 'hidden';
+      overlays.hideConnection();
+    }, BACK_SHOWN_MS);
+  }
+  connView = next;
+  // Only a video detached by that very give-up (not one the user unsynced long before).
+  const detachedByFailure =
+    next === 'failed' &&
+    detachedVideo &&
+    detachedVideo.isConnected &&
+    Math.abs(detachedAt - connFailed.at) < 5000;
+  const video = activeVideo || (detachedByFailure ? detachedVideo : null);
+  if (next === 'hidden' || !video) {
+    overlays.hideConnection();
+  } else if (next === 'failed') {
+    overlays.showConnection(video, next, null, RazomShared.errorText(connFailed));
+  } else {
+    overlays.showConnection(video, next, connStatus.reconnectAt);
+  }
+}
+
+// Back online: the service worker may not get (or may have slept through) its own event.
+// One message per tab is enough: the top frame sends it, and only while we are in a room.
+if (window === window.top) {
+  window.addEventListener('online', () => {
+    if (inRoom) safeSendMessage({ action: 'network-online' });
+  });
+}
+
 // --- Detaching ---
 function detachListeners() {
   stopDriftCorrection();
@@ -238,10 +423,13 @@ function detachListeners() {
   // Tell the service worker (it clears syncedTabId), only if we had a video: no spam.
   if (activeVideo) {
     showToast(t('toastDetached'));
+    detachedVideo = activeVideo;
+    detachedAt = Date.now();
     activeVideo = null;
     safeSendMessage({ action: 'video-detached-manual' });
   }
   isInitializing = false;
+  updateConnectionOverlay();
 }
 
 // --- Video Selection & Listeners ---
@@ -378,6 +566,7 @@ function setInRoom(roomId, firstReportMs = 0) {
     reportObserver.disconnect();
     clearTimeout(reportTimer);
     reportTimer = null;
+    bufferingReporter.recovered();
   }
 }
 
@@ -400,6 +589,7 @@ function showJoinOverlay(video) {
 
 /** Stops syncing quietly: another frame or tab is taking over. */
 function releaseVideo() {
+  overlays.hideAckWarning(); // syncing moved on: the warning is about the old video
   if (!activeVideo) return;
   stopDriftCorrection();
   activeVideo = null;
@@ -407,6 +597,7 @@ function releaseVideo() {
   attachedKey = null;
   suspended = false;
   isInitializing = false;
+  updateConnectionOverlay();
 }
 
 /** A member who may not control playback changed it locally: ask for the room's state. */
@@ -431,6 +622,7 @@ function attachListeners(video, explicit = true) {
   suspended = false;
 
   showToast(t('toastVideoFound'));
+  updateConnectionOverlay();
 
   // The service worker checks that we are in a room and registers this frame.
   safeSendMessage({
@@ -498,7 +690,7 @@ function attachListeners(video, explicit = true) {
         scheduleStart(activeVideo, status.second, status.timestamp);
       }
       roomState = status;
-      safeSendMessage({ action: 'update-status', status: status });
+      safeSendMessage({ action: 'update-status', status: status, baseVersion: appliedVersion });
     }, 100);
   };
 
@@ -511,6 +703,15 @@ function attachListeners(video, explicit = true) {
     video.addEventListener('playing', () => {
       if (video === activeVideo) playedSinceStart = true;
     });
+    // Buffering, debounced (see bufferingReporter): reported only if it lasts.
+    video.addEventListener('waiting', () => {
+      if (video === activeVideo && stallCounts()) bufferingReporter.stalled();
+    });
+    for (const type of ['playing', 'canplay']) {
+      video.addEventListener(type, () => {
+        if (video === activeVideo) bufferingReporter.recovered();
+      });
+    }
     // A seek while playing may resume without any 'playing' event: steady progress also
     // proves the video really plays, so the user's next pause is a real one.
     let lastProgressTime = null;
@@ -688,7 +889,12 @@ function warmUp(video) {
   }, 2000);
 }
 
-function applyRemoteStatus(serverState) {
+/**
+ * `afterReconnect`: the first room state since our socket came back (see sw/socket.js).
+ * `movedOn`: and the room moved on while we were away, so our play/pause/seek made offline was
+ * dropped: "The room moved on to 1:23:10, synced" is shown instead of "Synced (±N s)".
+ */
+function applyRemoteStatus(serverState, afterReconnect = false, movedOn = false) {
   if (!activeVideo || suspended) return;
   cancelScheduledStart();
   // An ad or another episode is playing in our player: wait for our video to come back.
@@ -698,6 +904,7 @@ function applyRemoteStatus(serverState) {
   }
 
   // The first server state applied: local events count from now on.
+  const firstState = isInitializing;
   if (isInitializing) {
     console.log('Initial sync complete ✅');
     isInitializing = false;
@@ -717,9 +924,16 @@ function applyRemoteStatus(serverState) {
   const threshold = isPlayingStatus(serverState)
     ? APPLY_SEEK_THRESHOLD_S
     : PAUSED_SEEK_THRESHOLD_S;
+  // Back after a reconnect: say how far our video had wandered off, if it was a real jump.
+  const showMovedOn = afterReconnect && movedOn && !firstState;
+  const jump = afterReconnect && !movedOn && !firstState
+    ? resyncJumpLabel(target - activeVideo.currentTime, SEEK_THRESHOLD_S)
+    : null;
   if (delta > threshold) {
     activeVideo.currentTime = target;
   }
+  if (jump) showToast(t('toastResynced', jump));
+  if (showMovedOn) showToast(t('toastRoomMovedOn', formatPosition(target)));
 
   if (serverState.playerStatus === 'PLAYING' && serverState.timestamp > serverNow() + 30) {
     // A start scheduled for everyone (the room's start delay): wait for it.
@@ -787,8 +1001,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     showToast(msg.text);
   }
 
+  // Our last play/pause/seek got no ack: a warning with "Sync", over the synced video (sent to
+  // its frame), following it into fullscreen.
+  if (msg.action === 'ack-warning' && activeVideo) {
+    overlays.showAckWarning(activeVideo, msg.text, msg.buttons || [], (choice) => {
+      safeSendMessage({ action: 'banner-choice', choice });
+    });
+  }
+
+  if (msg.action === 'hide-ack-warning') {
+    overlays.hideAckWarning();
+  }
+
   if (msg.action === 'detach-video') {
     detachListeners();
+    overlays.hideAckWarning(); // about a room this video no longer follows
   }
 
   // The service worker found no room for our video-attached-request.
@@ -803,7 +1030,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // Our own changes come back from the server: skip them, except the server's own states.
     const apply = (userId) => {
       if (msg.initiatorId !== userId || msg.initiatorId === 'server') {
-        applyRemoteStatus(msg.status);
+        appliedVersion = msg.version || null;
+        applyRemoteStatus(msg.status, Boolean(msg.afterReconnect), Boolean(msg.movedOn));
       }
     };
     if (cacheLoaded) {
@@ -839,6 +1067,26 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     if (changes.roomId) {
       setInRoom(changes.roomId.newValue);
     }
+    let connChanged = Boolean(changes.roomId);
+    for (const key of ['connected', 'reconnecting', 'reconnectAt']) {
+      if (changes[key]) {
+        connStatus[key] = changes[key].newValue;
+        connChanged = true;
+      }
+    }
+    if (changes.connectionFailed) {
+      setConnectionFailed(changes.connectionFailed.newValue);
+      connChanged = true;
+    }
+    if (changes.waiting) {
+      waitingUsers = changes.waiting.newValue || null;
+      connChanged = true;
+    }
+    if (changes.buffering) {
+      bufferingUsers = changes.buffering.newValue || null;
+      connChanged = true;
+    }
+    if (connChanged) updateConnectionOverlay();
   }
 });
 

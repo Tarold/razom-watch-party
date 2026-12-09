@@ -20,10 +20,42 @@ export const playerStateSchema = z.object({
   rate: z.number().min(0.0625).max(16).optional(),
 });
 
+/**
+ * Which member-made playback state a room is at: `seq` counts the members' play/pause/seek/
+ * speed/video changes since the room came into this server's memory; `epoch` is new for every
+ * such room instance (create, load from storage, recreate after a restart), so a version seen
+ * before a restart never matches one after it. The server's own pause and resume for a wait
+ * (members dropped or buffering) do not count. Clients compare it after a reconnect to tell
+ * whether anyone changed the room while they were away.
+ */
+export const playbackVersionSchema = z.object({
+  epoch: z.string().min(1).max(64),
+  seq: z.number().int().nonnegative(),
+  /**
+   * Counts the server's own pauses and resumes for a wait (left out while 0). Not a member
+   * change, so not in `seq`, but the server tells from it whether a member's `baseVersion`
+   * predates one (see video-update `ifUnchanged`). Clients pass it back as they got it.
+   */
+  srv: z.number().int().nonnegative().optional(),
+});
+
 export const settingsPatchSchema = z.object({
   democracy: z.boolean().optional(),
   /** Play/seek take effect this long after they are sent, for everyone (0 = immediately). */
   startDelayMs: z.number().int().min(0).max(5000).optional(),
+  /**
+   * How long a member whose connection dropped still counts as present, so a quick reconnect
+   * is not announced as leaving and returning (0 = announced at once).
+   */
+  gracePeriodSec: z
+    .union([z.literal(0), z.literal(10), z.literal(30), z.literal(60)])
+    .optional(),
+  /**
+   * Pause the room while a member whose connection dropped is away (once the grace period is
+   * over), and resume with the start delay when they are back. Also waits for a member who is
+   * buffering, at most 15 s (see RoomService.setBuffering). Host-only rooms: hosts only.
+   */
+  pauseWhenMemberDrops: z.boolean().optional(),
 });
 
 /**
@@ -58,18 +90,30 @@ export const roomRestoreSchema = z.object({
 
 const base = { userId: userIdSchema };
 
+/** How a member is shown to the others ("Olya is back"); blank means none. */
+export const MAX_DISPLAY_NAME_LENGTH = 32;
+const displayNameSchema = z
+  .string()
+  .max(200)
+  .transform(
+    (name) => name.trim().slice(0, MAX_DISPLAY_NAME_LENGTH) || undefined,
+  )
+  .optional();
+
 export const clientMessageSchema = z.discriminatedUnion('action', [
   z.object({
     ...base,
     action: z.literal('create-room'),
     roomId: z.unknown().optional(), // the extension sends `roomId: undefined`
     payload: z.object({ url: urlSchema.optional() }).nullish(),
+    displayName: displayNameSchema,
   }),
   z.object({
     ...base,
     action: z.literal('join-room'),
     roomId: roomIdSchema,
     restore: roomRestoreSchema.optional(),
+    displayName: displayNameSchema,
   }),
   /** Clock sync and keep-alive: answered with `pong` carrying the server time. */
   z.object({
@@ -91,7 +135,20 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
       playerState: playerStateSchema.optional(),
       videoUrl: urlSchema.optional(),
       video: videoInfoSchema.optional(),
+      /** The room's playback version the sender had seen when it acted (newer clients). */
+      baseVersion: playbackVersionSchema.optional(),
+      /** Apply only if nobody else changed the room since `baseVersion` (an offline action). */
+      ifUnchanged: z.boolean().optional(),
+      /** The sender's number for this update: echoed in its ack (newer clients). */
+      updateId: z.number().int().nonnegative().optional(),
     }),
+  }),
+  /** Our player buffered for over 1.5 s (true), or plays again (false). */
+  z.object({
+    ...base,
+    action: z.literal('buffering'),
+    roomId: roomIdSchema,
+    payload: z.object({ buffering: z.boolean() }),
   }),
   z.object({
     ...base,
@@ -103,13 +160,18 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
 
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 export type PlayerState = z.infer<typeof playerStateSchema>;
+export type PlaybackVersion = z.infer<typeof playbackVersionSchema>;
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;
 export type RoomRestore = z.infer<typeof roomRestoreSchema>;
 export type VideoInfo = z.infer<typeof videoInfoSchema>;
 
+export type GracePeriodSec = NonNullable<SettingsPatch['gracePeriodSec']>;
+
 export type RoomSettings = {
   democracy: boolean;
   startDelayMs: number;
+  gracePeriodSec: GracePeriodSec;
+  pauseWhenMemberDrops: boolean;
 };
 
 export type ServerMessage =
@@ -123,6 +185,11 @@ export type ServerMessage =
       video: VideoInfo | null;
       /** Signed owner/hosts attestation to send back in `restore.roomToken` (newer clients). */
       roomToken?: string;
+      /**
+       * This server acks every video-update with its `updateId` and checks `baseVersion` /
+       * `ifUnchanged` (see video-update-ack). Older servers leave it out.
+       */
+      acksUpdates: true;
     }
   | {
       action: 'sync-video';
@@ -133,8 +200,69 @@ export type ServerMessage =
       initiatorId: string;
       /** Server clock when this was sent; `state.timestamp` is on the same clock. */
       serverTime: number;
+      /** The room's playback version after this state (see playbackVersionSchema). */
+      version: PlaybackVersion;
+    }
+  /**
+   * Sent only to the member whose video-update this answers: exactly one per video-update, in
+   * order, with the update's `updateId` if it had one. `applied: false` with `reason`:
+   * - 'refused': may not control playback; the room's state follows as a sync-video.
+   * - 'changed': `ifUnchanged` and someone else changed the room since `baseVersion`; the
+   *   room's state follows as a sync-video.
+   * `state`/`version`: the room's after it (the version counts the change only if it changed
+   * the playback; see playbackVersionSchema). After an applied update whose sender had missed
+   * someone else's change, the room's state follows as a sync-video too.
+   */
+  | {
+      action: 'video-update-ack';
+      applied: boolean;
+      reason?: 'refused' | 'changed';
+      updateId?: number;
+      state: PlayerState;
+      videoUrl: string | null;
+      video: VideoInfo | null;
+      version: PlaybackVersion;
+      serverTime: number;
+    }
+  /**
+   * The ack of a video-update that never reached a room: from a socket not in that room
+   * (still joining, or left), for a room gone, or a message that failed validation.
+   */
+  | {
+      action: 'video-update-ack';
+      applied: false;
+      reason: 'notInRoom' | 'invalid';
+      updateId?: number;
+      serverTime: number;
     }
   | { action: 'pong'; clientTime: number; serverTime: number }
+  /**
+   * Sent to the other members when someone's socket is gone (dropped or left), and when a
+   * member who was gone joins again. `displayName` is null if they never gave one.
+   */
+  | {
+      action: 'member-left' | 'member-returned';
+      userId: string;
+      displayName: string | null;
+    }
+  /**
+   * Another member's player started (`buffering` true) or stopped buffering; also sent to a
+   * newcomer for each member buffering when they join, and with false when one leaves.
+   */
+  | {
+      action: 'member-buffering';
+      userId: string;
+      displayName: string | null;
+      buffering: boolean;
+    }
+  /**
+   * The dropped (or buffering) members the room is waiting for (pauseWhenMemberDrops), sent whenever that
+   * list changes and to anyone joining while it is not empty. An empty list ends the wait.
+   */
+  | {
+      action: 'waiting';
+      users: { userId: string; displayName: string | null }[];
+    }
   | {
       action: 'room-meta-update';
       users: string[];
@@ -156,6 +284,11 @@ export type ServerMessage =
  * Error texts by code. The texts are matched by the published popup (extension/popup.js),
  * so they must stay byte-identical; add new codes instead of rewording.
  */
+/**
+ * Adding a code? Classify it for the extension's automatic rejoin too (fatal / retry / ignore):
+ * JOIN_ERROR_OUTCOMES in extension/lib/shared.js; tests/extension/connection.test.cjs fails
+ * until both lists match.
+ */
 export const ERRORS = {
   roomNotFound: 'Room not found',
   notOwner: 'Only room owner can change settings',
@@ -167,6 +300,52 @@ export const ERRORS = {
 
 /** Every error code; `invalidMessage` has no fixed text (it carries the parse error). */
 export type ErrorCode = keyof typeof ERRORS | 'invalidMessage';
+
+/** The ack of a video-update that was dropped before reaching a room (see ServerMessage). */
+export function droppedVideoUpdateAck(
+  reason: 'notInRoom' | 'invalid',
+  serverTime: number,
+  updateId?: number,
+): ServerMessage {
+  return {
+    action: 'video-update-ack',
+    applied: false,
+    reason,
+    ...(updateId === undefined ? {} : { updateId }),
+    serverTime,
+  };
+}
+
+/**
+ * The `action` (and a video-update's `payload.updateId`) of a raw client message that may
+ * have failed validation.
+ */
+export function peekMessage(raw: string): {
+  action: string | null;
+  updateId: number | undefined;
+} {
+  const none = { action: null, updateId: undefined };
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== 'object') return none;
+    const action =
+      'action' in value && typeof value.action === 'string'
+        ? value.action
+        : null;
+    const payload: unknown = 'payload' in value ? value.payload : undefined;
+    const id =
+      payload && typeof payload === 'object' && 'updateId' in payload
+        ? payload.updateId
+        : undefined;
+    const updateId =
+      typeof id === 'number' && Number.isInteger(id) && id >= 0
+        ? id
+        : undefined;
+    return { action, updateId };
+  } catch {
+    return none; // not JSON
+  }
+}
 
 /** An `error` message with a fixed text and its code. */
 export function errorMessage(code: keyof typeof ERRORS): ServerMessage {

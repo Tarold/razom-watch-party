@@ -161,8 +161,8 @@ function cancelAutoOpen() {
 /** An offer the popup and the extension badge show when we don't open the video ourselves. */
 function setOffer(video) {
   chrome.storage.local.set({ offerVideo: video });
-  chrome.action.setBadgeText({ text: video ? '▶' : '' });
-  if (video) chrome.action.setBadgeBackgroundColor({ color: '#1e8e3e' });
+  offerShown = Boolean(video);
+  updateBadge();
 }
 
 /**
@@ -209,11 +209,10 @@ async function onLocalVideo(sender, info, status, explicit) {
     if ((moreSpecific || fresh) && (await canControl())) {
       setRoomVideo({ ...roomVideo, ...video });
       const payload = { video: roomVideo };
-      if (fresh) {
-        payload.playerState = status;
-        setRoomState({ state: status, videoUrl: roomVideo.pageUrl });
-      }
-      await sendRoom('video-update', payload);
+      if (fresh) payload.playerState = status;
+      // Our state counts only once sent; its version only once acked (setOwnRoomState).
+      const sent = await sendRoom('video-update', payload);
+      if (sent && fresh) setOwnRoomState(status, roomVideo.pageUrl);
     }
     requestServerState();
     return;
@@ -228,8 +227,8 @@ async function onLocalVideo(sender, info, status, explicit) {
     if (suspended) setSuspended(false);
     const payload = { video, videoUrl: video.pageUrl };
     if (status) payload.playerState = status;
-    await sendRoom('video-update', payload);
-    if (status) setRoomState({ state: status, videoUrl: video.pageUrl });
+    const sent = await sendRoom('video-update', payload);
+    if (sent && status) setOwnRoomState(status, video.pageUrl);
     requestServerState();
     return;
   }

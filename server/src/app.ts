@@ -1,7 +1,7 @@
 import type { Config } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
-import { RoomService } from './domain/room-service.js';
+import { RoomService, type RoomServiceOptions } from './domain/room-service.js';
 import type { Logger } from './logger.js';
 import { MemoryRoomStore } from './persistence/memory-store.js';
 import { PostgresRoomStore } from './persistence/postgres-store.js';
@@ -15,7 +15,12 @@ export type App = {
 };
 
 /** Wires config → storage → room service → WebSocket server, and starts listening. */
-export async function startApp(config: Config, logger: Logger): Promise<App> {
+export async function startApp(
+  config: Config,
+  logger: Logger,
+  /** Test hooks (e.g. a faster grace period); not settable from the environment. */
+  serviceOptions: Pick<RoomServiceOptions, 'graceMsPerSec'> = {},
+): Promise<App> {
   let store: RoomStore;
   let healthCheck: HealthCheck | undefined;
   let closeStorage = () => Promise.resolve();
@@ -54,6 +59,7 @@ export async function startApp(config: Config, logger: Logger): Promise<App> {
   const service = new RoomService(store, logger, {
     ...(roomTokenSecret ? { roomTokenSecret } : {}),
     requireRoomToken: config.requireRoomToken,
+    ...serviceOptions,
   });
   const server = createSyncServer({
     service,

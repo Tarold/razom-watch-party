@@ -6,25 +6,8 @@ document.documentElement.lang = chrome.i18n.getUILanguage();
 for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
 for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
 
-/** Server errors: by code first (newer servers), then by the English message, else as sent. */
-const ERROR_CODES = {
-  roomNotFound: 'errRoomNotFound',
-  notOwner: 'errNotOwner',
-  noFreeRoomIds: 'errNoFreeRoomIds',
-  internal: 'errInternal',
-  notInRoom: 'errNotInRoom',
-};
-const SERVER_ERRORS = {
-  'Room not found': 'errRoomNotFound',
-  'Only room owner can change settings': 'errNotOwner',
-  'No free room codes, try again later': 'errNoFreeRoomIds',
-  'Internal server error': 'errInternal',
-  'Not in this room': 'errNotInRoom',
-};
-function errorText(err) {
-  const key = (err.code && ERROR_CODES[err.code]) || SERVER_ERRORS[err.message];
-  return key ? t(key) : err.message;
-}
+/** Server errors in the user's language (lib/shared.js). */
+const { errorText } = RazomShared;
 
 document.getElementById('version').textContent = chrome.runtime.getManifest().version;
 
@@ -57,13 +40,29 @@ function updateUI() {
       'roomVideo',
       'prefs',
       'lastError',
+      'lastRoom',
+      'connectionFailed',
     ],
     (data) => {
       renderPrefs(data.prefs);
       // A server error from the last few seconds (e.g. a wrong room code).
       const err = data.lastError && Date.now() - data.lastError.at < 10000 ? data.lastError : null;
-      if (err) $(data.roomId ? 'sync-tab-result' : 'join-result').textContent = errorText(err);
       const inRoom = Boolean(data.roomId);
+      // Dropped out of a room (too long away, or the server refused the rejoin): offer it.
+      const last = !inRoom && data.lastRoom && data.lastRoom.roomId ? data.lastRoom : null;
+      // Reconnecting was given up on (the server refused for good): say why, until we rejoin,
+      // join another room or leave. That error is then not repeated as lastError.
+      const failed = last && data.connectionFailed ? data.connectionFailed : null;
+      if (err && !(failed && failed.code === err.code)) {
+        $(inRoom ? 'sync-tab-result' : 'join-result').textContent = errorText(err);
+      }
+      show($('rejoin'), Boolean(last));
+      if (last) {
+        const label = last.roomName ? `${last.roomId} ${last.roomName}` : last.roomId;
+        $('rejoin-text').textContent = t('rejoinRoom', label);
+      }
+      show($('rejoin-reason'), Boolean(failed));
+      if (failed) $('rejoin-reason').textContent = t('cantReconnect', errorText(failed));
       show($('screen-menu'), !inRoom);
       show($('screen-room'), inRoom);
       show($('btn-leave'), inRoom);
@@ -122,6 +121,11 @@ function updateUI() {
         for (const b of $('seg-start-delay').querySelectorAll('button')) {
           b.classList.toggle('on', Number(b.dataset.ms) === delay);
         }
+        // Off unless the server says otherwise (older servers send no grace period).
+        $('sel-grace-period').value = String((data.settings && data.settings.gracePeriodSec) || 0);
+        $('chk-pause-when-member-drops').checked = Boolean(
+          data.settings && data.settings.pauseWhenMemberDrops,
+        );
       }
     },
   );
@@ -149,6 +153,12 @@ $('join-form').addEventListener('submit', (e) => {
   chrome.runtime.sendMessage({ action: 'join-room', roomId: code });
 });
 
+$('btn-rejoin').addEventListener('click', () => {
+  $('join-result').textContent = t('joining');
+  chrome.storage.local.remove('lastError');
+  chrome.runtime.sendMessage({ action: 'rejoin-last-room' });
+});
+
 $('btn-copy').addEventListener('click', async () => {
   const code = $('display-room-id').textContent;
   try {
@@ -171,6 +181,14 @@ $('chk-democracy').addEventListener('change', (e) => {
 $('seg-start-delay').addEventListener('click', (e) => {
   const button = e.target.closest('button');
   if (button) sendSettings({ startDelayMs: Number(button.dataset.ms) });
+});
+
+$('sel-grace-period').addEventListener('change', (e) => {
+  sendSettings({ gracePeriodSec: Number(e.target.value) });
+});
+
+$('chk-pause-when-member-drops').addEventListener('change', (e) => {
+  sendSettings({ pauseWhenMemberDrops: e.target.checked });
 });
 
 $('btn-sync-tab').addEventListener('click', async (e) => {
@@ -226,3 +244,13 @@ for (const [key, id] of Object.entries(PREF_INPUTS)) {
     });
   });
 }
+
+// The name the others see when we drop or come back; sent with the next join.
+chrome.storage.local.get('displayName', (res) => {
+  $('pref-display-name').value = res.displayName || '';
+});
+$('pref-display-name').addEventListener('change', (e) => {
+  const name = e.target.value.trim().slice(0, 32);
+  e.target.value = name;
+  chrome.storage.local.set({ displayName: name || null });
+});

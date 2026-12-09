@@ -91,6 +91,28 @@ describe('WebSocket server', () => {
   });
 
   describe('room binding', () => {
+    it('relays buffering only from a socket in that room', async () => {
+      const { alice, bob, roomId } = await roomOfTwo();
+      const mallory = await client('mallory');
+      mallory.send({ action: 'ping', clientTime: 1 });
+      await mallory.next('pong');
+      mallory.send({
+        action: 'buffering',
+        roomId,
+        payload: { buffering: true },
+      });
+      await alice.expectNone('member-buffering');
+      await mallory.expectNone('error');
+
+      bob.send({ action: 'buffering', roomId, payload: { buffering: true } });
+      expect(await alice.next('member-buffering')).toEqual({
+        action: 'member-buffering',
+        userId: 'bob',
+        displayName: null,
+        buffering: true,
+      });
+    });
+
     it('refuses room actions for a room the socket has not joined', async () => {
       const { alice, roomId } = await roomOfTwo();
       const mallory = await client('mallory');
@@ -107,6 +129,11 @@ describe('WebSocket server', () => {
         payload: {
           playerState: { playerStatus: 'PLAYING', second: 5, timestamp: 1 },
         },
+      });
+      // Still acked: clients match acks to their video-updates by counting.
+      expect(await mallory.next('video-update-ack')).toMatchObject({
+        applied: false,
+        reason: 'notInRoom',
       });
       await alice.expectNone('sync-video');
       await mallory.expectNone('error');
@@ -214,6 +241,83 @@ describe('WebSocket server', () => {
 
       release();
       await bob.next('joined');
+    });
+
+    it('answers a ping before recording activity, without waiting for storage', async () => {
+      const alice = await client('alice');
+      alice.send({ action: 'create-room' });
+      const { roomId } = await alice.next('joined');
+
+      const touched: string[] = [];
+      // A write that never finishes: the pong and later messages must not wait for it.
+      store.touchMember = (room, userId) => {
+        touched.push(`${room}:${userId}`);
+        return new Promise<void>(() => {});
+      };
+
+      alice.send({ action: 'ping', clientTime: 1 });
+      expect(await alice.next('pong')).toMatchObject({ clientTime: 1 });
+      expect(touched).toEqual([`${roomId}:alice`]);
+
+      alice.send({ action: 'get-state', roomId });
+      await alice.next('sync-video');
+      alice.send({ action: 'ping', clientTime: 2 });
+      expect(await alice.next('pong')).toMatchObject({ clientTime: 2 });
+      expect(touched).toHaveLength(1); // throttled
+    });
+
+    it('records no activity for a socket that is not in a room', async () => {
+      let touches = 0;
+      store.touchMember = () => {
+        touches++;
+        return Promise.resolve();
+      };
+      const bob = await client('bob');
+      bob.send({ action: 'ping', clientTime: 1 });
+      await bob.next('pong');
+      expect(touches).toBe(0);
+    });
+  });
+
+  it('acks a video-update that failed validation, in order and with its id', async () => {
+    const { bob, roomId } = await roomOfTwo();
+    const playing = {
+      playerStatus: 'PLAYING',
+      second: 5,
+      timestamp: Date.now(),
+    };
+    bob.send({
+      action: 'video-update',
+      roomId,
+      payload: { playerState: playing, updateId: 1 },
+    });
+    bob.send({
+      action: 'video-update',
+      roomId,
+      payload: { videoUrl: 'x'.repeat(5000), updateId: 2 },
+    });
+    expect((await bob.next('error')).code).toBe('invalidMessage');
+    const first = await bob.next('video-update-ack');
+    const second = await bob.next('video-update-ack');
+    expect([first, second]).toMatchObject([
+      { applied: true, updateId: 1 },
+      { applied: false, reason: 'invalid', updateId: 2 },
+    ]);
+  });
+
+  it('acks a video-update rejected for a different user id', async () => {
+    const { bob, roomId } = await roomOfTwo();
+    bob.send({
+      action: 'video-update',
+      userId: 'mallory',
+      roomId,
+      payload: { updateId: 7 },
+    });
+    expect((await bob.next('error')).code).toBe('identityMismatch');
+    expect(await bob.next('video-update-ack')).toMatchObject({
+      applied: false,
+      reason: 'invalid',
+      updateId: 7,
     });
   });
 

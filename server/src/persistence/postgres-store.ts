@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type { MemberRole } from '../domain/room.js';
-import type { RoomSettings } from '../protocol.js';
+import type { GracePeriodSec, RoomSettings } from '../protocol.js';
 import type { PersistedRoom, RoomStore } from './room-store.js';
 
 type RoomRow = {
@@ -9,6 +9,8 @@ type RoomRow = {
   owner_id: string;
   democracy: boolean | null;
   start_delay_ms: number | null;
+  grace_period_sec: number | null;
+  pause_when_member_drops: boolean | null;
   hosts: string[];
 };
 
@@ -27,15 +29,24 @@ export class PostgresRoomStore implements RoomStore {
         [room.id, room.name, room.ownerId],
       );
       await client.query(
-        'INSERT INTO room_settings (room_id, democracy, start_delay_ms) VALUES ($1, $2, $3)',
-        [room.id, room.settings.democracy, room.settings.startDelayMs],
+        `INSERT INTO room_settings
+           (room_id, democracy, start_delay_ms, grace_period_sec, pause_when_member_drops)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          room.id,
+          room.settings.democracy,
+          room.settings.startDelayMs,
+          room.settings.gracePeriodSec,
+          room.settings.pauseWhenMemberDrops,
+        ],
       );
     });
   }
 
   async findRoom(roomId: string): Promise<PersistedRoom | null> {
     const { rows } = await this.pool.query<RoomRow>(
-      `SELECT r.id, r.name, r.owner_id, s.democracy, s.start_delay_ms,
+      `SELECT r.id, r.name, r.owner_id, s.democracy, s.start_delay_ms, s.grace_period_sec,
+              s.pause_when_member_drops,
               COALESCE(
                 ARRAY_AGG(u.id ORDER BY u.id) FILTER (WHERE u.role IN ('OWNER', 'HOST')),
                 '{}'
@@ -44,7 +55,8 @@ export class PostgresRoomStore implements RoomStore {
          LEFT JOIN room_settings s ON s.room_id = r.id
          LEFT JOIN users u ON u.room_id = r.id
         WHERE r.id = $1
-        GROUP BY r.id, s.democracy, s.start_delay_ms`,
+        GROUP BY r.id, s.democracy, s.start_delay_ms, s.grace_period_sec,
+                 s.pause_when_member_drops`,
       [roomId],
     );
     const row = rows[0];
@@ -57,6 +69,8 @@ export class PostgresRoomStore implements RoomStore {
       settings: {
         democracy: row.democracy ?? true,
         startDelayMs: row.start_delay_ms ?? 1500,
+        gracePeriodSec: toGracePeriod(row.grace_period_sec),
+        pauseWhenMemberDrops: row.pause_when_member_drops ?? false,
       },
       hosts: row.hosts,
     };
@@ -77,12 +91,21 @@ export class PostgresRoomStore implements RoomStore {
 
   async updateSettings(roomId: string, settings: RoomSettings): Promise<void> {
     await this.pool.query(
-      `INSERT INTO room_settings (room_id, democracy, start_delay_ms)
-       VALUES ($1, $2, $3)
+      `INSERT INTO room_settings
+         (room_id, democracy, start_delay_ms, grace_period_sec, pause_when_member_drops)
+       VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (room_id) DO UPDATE
          SET democracy = EXCLUDED.democracy,
-             start_delay_ms = EXCLUDED.start_delay_ms`,
-      [roomId, settings.democracy, settings.startDelayMs],
+             start_delay_ms = EXCLUDED.start_delay_ms,
+             grace_period_sec = EXCLUDED.grace_period_sec,
+             pause_when_member_drops = EXCLUDED.pause_when_member_drops`,
+      [
+        roomId,
+        settings.democracy,
+        settings.startDelayMs,
+        settings.gracePeriodSec,
+        settings.pauseWhenMemberDrops,
+      ],
     );
   }
 
@@ -102,6 +125,13 @@ export class PostgresRoomStore implements RoomStore {
   async removeMember(roomId: string, userId: string): Promise<void> {
     await this.pool.query(
       'UPDATE users SET room_id = NULL WHERE id = $1 AND room_id = $2',
+      [userId, roomId],
+    );
+  }
+
+  async touchMember(roomId: string, userId: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE users SET last_active = CURRENT_TIMESTAMP WHERE id = $1 AND room_id = $2',
       [userId, roomId],
     );
   }
@@ -146,4 +176,9 @@ export class PostgresRoomStore implements RoomStore {
       client.release();
     }
   }
+}
+
+/** A stored grace period, or off for rows from before migration 006 or with a stray value. */
+function toGracePeriod(value: number | null): GracePeriodSec {
+  return value === 10 || value === 30 || value === 60 ? value : 0;
 }

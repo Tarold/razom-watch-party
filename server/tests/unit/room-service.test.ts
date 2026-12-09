@@ -1,5 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { ERRORS, RoomService } from '../../src/domain/room-service.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ACTIVITY_TOUCH_MS,
+  BUFFERING_MAX_WAIT_MS,
+  ERRORS,
+  RoomService,
+} from '../../src/domain/room-service.js';
 import { signRoomToken, verifyRoomToken } from '../../src/domain/room-token.js';
 import { MemoryRoomStore } from '../../src/persistence/memory-store.js';
 import type { RoomStore } from '../../src/persistence/room-store.js';
@@ -53,21 +58,37 @@ describe('RoomService', () => {
           roomId: '550',
           roomName: expect.any(String) as string,
           isOwner: true,
-          settings: { democracy: true, startDelayMs: 1500 },
+          settings: {
+            democracy: true,
+            startDelayMs: 1500,
+            gracePeriodSec: 0,
+            pauseWhenMemberDrops: false,
+          },
           videoUrl: 'https://v.example',
           video: { pageUrl: 'https://v.example' },
+          acksUpdates: true,
         },
         {
           action: 'room-meta-update',
           users: ['alice'],
           ownerId: 'alice',
           hosts: ['alice'],
-          settings: { democracy: true, startDelayMs: 1500 },
+          settings: {
+            democracy: true,
+            startDelayMs: 1500,
+            gracePeriodSec: 0,
+            pauseWhenMemberDrops: false,
+          },
         },
       ]);
       expect(await store.findRoom('550')).toMatchObject({
         ownerId: 'alice',
-        settings: { democracy: true, startDelayMs: 1500 },
+        settings: {
+          democracy: true,
+          startDelayMs: 1500,
+          gracePeriodSec: 0,
+          pauseWhenMemberDrops: false,
+        },
         hosts: ['alice'],
       });
     });
@@ -77,7 +98,12 @@ describe('RoomService', () => {
         id: '550',
         name: 'x',
         ownerId: 'someone',
-        settings: { democracy: true, startDelayMs: 1500 },
+        settings: {
+          democracy: true,
+          startDelayMs: 1500,
+          gracePeriodSec: 0,
+          pauseWhenMemberDrops: false,
+        },
       });
       const room = await service.createRoom(
         'alice',
@@ -159,7 +185,12 @@ describe('RoomService', () => {
         name: room.name,
         ownerId: 'alice',
         hosts: ['alice'],
-        settings: { democracy: false, startDelayMs: 1500 },
+        settings: {
+          democracy: false,
+          startDelayMs: 1500,
+          gracePeriodSec: 0,
+          pauseWhenMemberDrops: false,
+        },
         videoUrl: null,
       });
       expect(alice.messages[0]).toMatchObject({
@@ -176,7 +207,12 @@ describe('RoomService', () => {
         id: '321',
         name: 'x',
         ownerId: 'alice',
-        settings: { democracy: true, startDelayMs: 1500 },
+        settings: {
+          democracy: true,
+          startDelayMs: 1500,
+          gracePeriodSec: 0,
+          pauseWhenMemberDrops: false,
+        },
       });
       failing.addMember = () => Promise.reject(new Error('db down'));
       service = new RoomService(failing, silentLogger, { now: () => NOW });
@@ -213,7 +249,12 @@ describe('RoomService', () => {
         users: ['bob', 'carol'],
         ownerId: 'bob',
         hosts: ['alice', 'bob'],
-        settings: { democracy: true, startDelayMs: 1500 },
+        settings: {
+          democracy: true,
+          startDelayMs: 1500,
+          gracePeriodSec: 0,
+          pauseWhenMemberDrops: false,
+        },
       });
       expect((await store.findRoom(room.id))?.ownerId).toBe('bob');
     });
@@ -227,6 +268,267 @@ describe('RoomService', () => {
       await service.leaveRoom(room.id, 'bob', staleBob);
 
       expect(room.members.get('bob')).toBe(freshBob);
+    });
+  });
+
+  describe('member left / returned', () => {
+    it('tells the others who dropped, by display name', async () => {
+      const { room } = await roomWith('alice');
+      const bob = new FakeConnection();
+      await service.joinRoom(room.id, 'bob', bob, undefined, 'Bob');
+      const alice = room.members.get('alice') as FakeConnection;
+      alice.clear();
+
+      await service.leaveRoom(room.id, 'bob', bob);
+
+      expect(alice.ofType('member-left')).toEqual([
+        { action: 'member-left', userId: 'bob', displayName: 'Bob' },
+      ]);
+      // The member list still comes last, as before.
+      expect(alice.last()).toMatchObject({ action: 'room-meta-update' });
+    });
+
+    it('announces a member who left and joined again as returned, to the others only', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      await service.leaveRoom(room.id, 'bob');
+      conn('alice').clear();
+
+      const bob = new FakeConnection();
+      await service.joinRoom(room.id, 'bob', bob, undefined, 'Olya');
+
+      expect(conn('alice').ofType('member-returned')).toEqual([
+        { action: 'member-returned', userId: 'bob', displayName: 'Olya' },
+      ]);
+      expect(bob.ofType('member-returned')).toEqual([]);
+
+      // Only once: a second join (a replaced socket) is not a return.
+      conn('alice').clear();
+      await service.joinRoom(room.id, 'bob', new FakeConnection());
+      expect(conn('alice').ofType('member-returned')).toEqual([]);
+    });
+
+    it('announces neither a first join nor a socket replaced in place', async () => {
+      const { room, conn } = await roomWith('alice');
+      await service.joinRoom(
+        room.id,
+        'bob',
+        new FakeConnection(),
+        undefined,
+        'Bob',
+      );
+      const staleBob = room.members.get('bob');
+      await service.joinRoom(room.id, 'bob', new FakeConnection());
+      await service.leaveRoom(room.id, 'bob', staleBob);
+
+      expect(conn('alice').ofType('member-returned')).toEqual([]);
+      expect(conn('alice').ofType('member-left')).toEqual([]);
+    });
+
+    it('keeps the last known name and sends null when there is none', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      await service.leaveRoom(room.id, 'bob');
+      expect(conn('alice').ofType('member-left')).toEqual([
+        { action: 'member-left', userId: 'bob', displayName: null },
+      ]);
+
+      const carol = new FakeConnection();
+      await service.joinRoom(room.id, 'carol', carol, undefined, 'Carol');
+      await service.leaveRoom(room.id, 'carol');
+      await service.joinRoom(room.id, 'carol', new FakeConnection()); // no name this time
+      const returned = conn('alice').ofType('member-returned');
+      expect(returned[returned.length - 1]).toEqual({
+        action: 'member-returned',
+        userId: 'carol',
+        displayName: 'Carol',
+      });
+    });
+  });
+
+  describe('grace period', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** alice (owner) and bob, with the given grace period; message logs cleared. */
+    async function graceRoom(gracePeriodSec: 0 | 10 | 30 | 60 = 10) {
+      const { room, conn } = await roomWith('alice', 'bob');
+      await service.updateSettings(
+        room.id,
+        'alice',
+        { gracePeriodSec },
+        conn('alice'),
+      );
+      conn('alice').clear();
+      conn('bob').clear();
+      return { room, conn };
+    }
+
+    /** The socket closes, as the WebSocket server reports it. */
+    async function drop(roomId: string, userId: string, c: FakeConnection) {
+      c.isOpen = false;
+      await service.disconnect(roomId, userId, c);
+    }
+
+    it('is off by default: a drop is announced at once', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      expect(room.settings.gracePeriodSec).toBe(0);
+      await drop(room.id, 'bob', conn('bob'));
+
+      expect(conn('alice').ofType('member-left')).toHaveLength(1);
+      expect([...room.members.keys()]).toEqual(['alice']);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('is stored and sent with the settings', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      await service.updateSettings(
+        room.id,
+        'alice',
+        { gracePeriodSec: 30 },
+        conn('alice'),
+      );
+      expect(conn('bob').last()).toMatchObject({
+        action: 'room-meta-update',
+        settings: { gracePeriodSec: 30 },
+      });
+      expect((await store.findRoom(room.id))?.settings.gracePeriodSec).toBe(30);
+    });
+
+    it('keeps a dropped member present and announces nothing if they are back in time', async () => {
+      const { room, conn } = await graceRoom(10);
+      await drop(room.id, 'bob', conn('bob'));
+
+      // Still a member, same list and roles; nothing told to the others yet.
+      expect([...room.members.keys()]).toEqual(['alice', 'bob']);
+      expect(conn('alice').messages).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(9_000);
+      const bob = new FakeConnection();
+      await service.joinRoom(room.id, 'bob', bob, undefined, 'Bob');
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(conn('alice').ofType('member-left')).toEqual([]);
+      expect(conn('alice').ofType('member-returned')).toEqual([]);
+      expect(room.members.get('bob')).toBe(bob);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(await store.findRoom(room.id)).not.toBeNull();
+    });
+
+    it('announces the member as left when the grace period runs out, and as returned later', async () => {
+      const { room, conn } = await graceRoom(30);
+      await drop(room.id, 'bob', conn('bob'));
+
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(conn('alice').ofType('member-left')).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(conn('alice').ofType('member-left')).toEqual([
+        { action: 'member-left', userId: 'bob', displayName: null },
+      ]);
+      expect(conn('alice').last()).toMatchObject({
+        action: 'room-meta-update',
+        users: ['alice'],
+      });
+
+      await service.joinRoom(room.id, 'bob', new FakeConnection());
+      expect(conn('alice').ofType('member-returned')).toEqual([
+        { action: 'member-returned', userId: 'bob', displayName: null },
+      ]);
+    });
+
+    it('never evicts a user who already reconnected on a new socket', async () => {
+      const { room, conn } = await graceRoom(10);
+      const staleBob = conn('bob');
+      const freshBob = new FakeConnection();
+      // The new socket joins before the old one's close is noticed.
+      await service.joinRoom(room.id, 'bob', freshBob);
+      await drop(room.id, 'bob', staleBob);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(room.members.get('bob')).toBe(freshBob);
+      expect(conn('alice').ofType('member-left')).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a second drop restarts the wait and leaves one timer', async () => {
+      const { room, conn } = await graceRoom(10);
+      await drop(room.id, 'bob', conn('bob'));
+      await vi.advanceTimersByTimeAsync(5_000);
+      const bob2 = new FakeConnection();
+      await service.joinRoom(room.id, 'bob', bob2);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await drop(room.id, 'bob', bob2);
+      await service.disconnect(room.id, 'bob', bob2); // reported twice
+      expect(vi.getTimerCount()).toBe(1);
+
+      // The first drop's 10 s are over, the second's are not.
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(conn('alice').ofType('member-left')).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(conn('alice').ofType('member-left')).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('an explicit leave takes effect at once, with or without a pending grace period', async () => {
+      const { room, conn } = await graceRoom(60);
+      await service.leaveRoom(room.id, 'bob', conn('bob'));
+      expect(conn('alice').ofType('member-left')).toHaveLength(1);
+
+      const carol = new FakeConnection();
+      await service.joinRoom(room.id, 'carol', carol);
+      await drop(room.id, 'carol', carol);
+      await service.leaveRoom(room.id, 'carol');
+      expect(conn('alice').ofType('member-left')).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(conn('alice').ofType('member-left')).toHaveLength(2);
+    });
+
+    it('keeps a dropped owner as owner, and hands over to a connected member when it runs out', async () => {
+      const { room, conn } = await graceRoom(10);
+      const carol = new FakeConnection();
+      await service.joinRoom(room.id, 'carol', carol);
+      await drop(room.id, 'bob', conn('bob'));
+      await drop(room.id, 'alice', conn('alice'));
+      expect(room.ownerId).toBe('alice');
+
+      // alice's and bob's periods end together; ownership goes to carol, not to bob.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(room.ownerId).toBe('carol');
+      expect([...room.members.keys()]).toEqual(['carol']);
+      expect((await store.findRoom(room.id))?.ownerId).toBe('carol');
+    });
+
+    it('keeps the room while its only members wait, and deletes it when they are gone', async () => {
+      const { room, conn } = await graceRoom(10);
+      await drop(room.id, 'bob', conn('bob'));
+      await service.leaveRoom(room.id, 'alice', conn('alice'));
+      expect(service.getRoom(room.id)).toBe(room);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(service.getRoom(room.id)).toBeUndefined();
+      expect(await store.roomExists(room.id)).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('clears pending timers on shutdown (detachAll)', async () => {
+      const { room, conn } = await graceRoom(10);
+      await drop(room.id, 'bob', conn('bob'));
+      expect(vi.getTimerCount()).toBe(1);
+      service.detachAll();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(await store.roomExists(room.id)).toBe(true);
+    });
+
+    it('a recreated room keeps the grace period the client remembers', async () => {
+      const room = await service.joinRoom('777', 'bob', new FakeConnection(), {
+        ownerId: 'bob',
+        settings: { democracy: true, gracePeriodSec: 60 },
+      });
+      expect(room?.settings.gracePeriodSec).toBe(60);
     });
   });
 
@@ -269,7 +571,19 @@ describe('RoomService', () => {
         conn('bob'),
       );
 
-      expect(conn('bob').messages).toEqual([]);
+      // The sender gets no sync-video of its own change: only the ack with the new version.
+      expect(conn('bob').messages).toEqual([
+        {
+          action: 'video-update-ack',
+          applied: true,
+          state: playing,
+          videoUrl: 'https://v.example',
+          video: { pageUrl: 'https://v.example' },
+          version: { epoch: room.playback.epoch, seq: 1 },
+          serverTime: NOW,
+        },
+      ]);
+      expect(conn('alice').ofType('video-update-ack')).toEqual([]);
       expect(conn('alice').last()).toEqual({
         action: 'sync-video',
         state: playing,
@@ -277,6 +591,7 @@ describe('RoomService', () => {
         video: { pageUrl: 'https://v.example' },
         initiatorId: 'bob',
         serverTime: NOW,
+        version: { epoch: room.playback.epoch, seq: 1 },
       });
     });
 
@@ -302,6 +617,17 @@ describe('RoomService', () => {
       expect(conn('alice').messages).toEqual([]);
       expect(room.playerState.playerStatus).toBe('INIT');
       expect(conn('bob').messages).toEqual([
+        // Refused: an ack saying so (version unchanged) comes before the snap-back.
+        {
+          action: 'video-update-ack',
+          applied: false,
+          reason: 'refused',
+          state: { playerStatus: 'INIT', second: 0, timestamp: NOW },
+          videoUrl: 'https://v.example',
+          video: { pageUrl: 'https://v.example' },
+          version: { epoch: room.playback.epoch, seq: 0 },
+          serverTime: NOW,
+        },
         {
           action: 'sync-video',
           state: { playerStatus: 'INIT', second: 0, timestamp: NOW },
@@ -309,16 +635,473 @@ describe('RoomService', () => {
           video: { pageUrl: 'https://v.example' },
           initiatorId: 'server',
           serverTime: NOW,
+          version: { epoch: room.playback.epoch, seq: 0 },
         },
       ]);
     });
 
-    it('ignores updates for unknown rooms without replying', () => {
+    it('ignores updates for unknown rooms, answering only with an ack', () => {
       const connection = new FakeConnection();
       expect(
         service.videoUpdate('999', 'bob', { playerState: playing }, connection),
       ).toBe(false);
-      expect(connection.messages).toEqual([]);
+      // Every video-update is acked (clients match acks by counting), and nothing else.
+      expect(connection.messages).toEqual([
+        {
+          action: 'video-update-ack',
+          applied: false,
+          reason: 'notInRoom',
+          serverTime: NOW,
+        },
+      ]);
+    });
+
+    it('does not count the same state re-sent as a change', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      service.videoUpdate(
+        room.id,
+        'alice',
+        { playerState: { playerStatus: 'PAUSE', second: 120, timestamp: NOW } },
+        conn('alice'),
+      );
+      expect(room.playback.seq).toBe(1);
+      // Bob's reloaded page reports the paused player where the room already is.
+      service.videoUpdate(
+        room.id,
+        'bob',
+        {
+          playerState: { playerStatus: 'PAUSE', second: 120.4, timestamp: NOW },
+        },
+        conn('bob'),
+      );
+      expect(room.playback.seq).toBe(1);
+      // A playing room re-sent where it has got to by now: still the same playback.
+      service.videoUpdate(
+        room.id,
+        'alice',
+        {
+          playerState: {
+            playerStatus: 'PLAYING',
+            second: 120,
+            timestamp: NOW - 8_000,
+          },
+        },
+        conn('alice'),
+      );
+      expect(room.playback.seq).toBe(2);
+      service.videoUpdate(
+        room.id,
+        'bob',
+        {
+          playerState: {
+            playerStatus: 'PLAYING',
+            second: 128.5,
+            timestamp: NOW,
+          },
+        },
+        conn('bob'),
+      );
+      expect(room.playback.seq).toBe(2);
+      // A seek of more than a second, a speed change or a pause is a change.
+      service.videoUpdate(
+        room.id,
+        'bob',
+        {
+          playerState: { playerStatus: 'PLAYING', second: 140, timestamp: NOW },
+        },
+        conn('bob'),
+      );
+      expect(room.playback.seq).toBe(3);
+      service.videoUpdate(
+        room.id,
+        'bob',
+        {
+          playerState: {
+            playerStatus: 'PLAYING',
+            second: 140,
+            timestamp: NOW,
+            rate: 1.5,
+          },
+        },
+        conn('bob'),
+      );
+      expect(room.playback.seq).toBe(4);
+      service.videoUpdate(
+        room.id,
+        'bob',
+        {
+          playerState: { playerStatus: 'PAUSE', second: 140, timestamp: NOW },
+        },
+        conn('bob'),
+      );
+      expect(room.playback.seq).toBe(5);
+    });
+
+    it('refuses an offline action (ifUnchanged) when someone else changed the room since', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      const base = { ...room.playback };
+      // Bob seeks while Alice is offline.
+      const bobSeek = { playerStatus: 'PLAYING', second: 400, timestamp: NOW };
+      service.videoUpdate(
+        room.id,
+        'bob',
+        { playerState: bobSeek },
+        conn('bob'),
+      );
+      conn('alice').clear();
+
+      const pause = { playerStatus: 'PAUSE', second: 120, timestamp: NOW };
+      expect(
+        service.videoUpdate(
+          room.id,
+          'alice',
+          { playerState: pause, baseVersion: base, ifUnchanged: true },
+          conn('alice'),
+        ),
+      ).toBe(false);
+      expect(room.playerState).toMatchObject({
+        playerStatus: 'PLAYING',
+        second: 400,
+      });
+      expect(room.playback.seq).toBe(1);
+      expect(conn('bob').ofType('sync-video')).toEqual([]);
+      // The refusal, then the room's state for Alice to apply.
+      expect(conn('alice').messages).toMatchObject([
+        { action: 'video-update-ack', applied: false, reason: 'changed' },
+        {
+          action: 'sync-video',
+          initiatorId: 'server',
+          state: { playerStatus: 'PLAYING', second: 400 },
+          version: { epoch: room.playback.epoch, seq: 1 },
+        },
+      ]);
+    });
+
+    it('applies an offline action (ifUnchanged) when the room did not change', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      const base = { ...room.playback };
+      // Alice's own earlier change since does not count against her.
+      service.videoUpdate(
+        room.id,
+        'alice',
+        { playerState: { playerStatus: 'PLAYING', second: 5, timestamp: NOW } },
+        conn('alice'),
+      );
+      conn('alice').clear();
+      const pause = { playerStatus: 'PAUSE', second: 120, timestamp: NOW };
+      expect(
+        service.videoUpdate(
+          room.id,
+          'alice',
+          { playerState: pause, baseVersion: base, ifUnchanged: true },
+          conn('alice'),
+        ),
+      ).toBe(true);
+      expect(room.playerState).toEqual(pause);
+      expect(conn('alice').messages).toMatchObject([
+        { action: 'video-update-ack', applied: true, state: pause },
+      ]);
+      expect(conn('bob').last()).toMatchObject({
+        action: 'sync-video',
+        initiatorId: 'alice',
+        state: pause,
+      });
+    });
+
+    it("applies an offline action after any number of the sender's own changes", async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      const base = { ...room.playback };
+      // Alice's player stays on `base` while only she acts: 40 changes of her own.
+      for (let i = 1; i <= 40; i++)
+        service.videoUpdate(
+          room.id,
+          'alice',
+          {
+            playerState: {
+              playerStatus: 'PLAYING',
+              second: i * 10,
+              timestamp: NOW,
+            },
+          },
+          conn('alice'),
+        );
+      expect(room.playback.seq).toBe(base.seq + 40);
+      conn('alice').clear();
+      const pause = { playerStatus: 'PAUSE', second: 120, timestamp: NOW };
+      expect(
+        service.videoUpdate(
+          room.id,
+          'alice',
+          { playerState: pause, baseVersion: base, ifUnchanged: true },
+          conn('alice'),
+        ),
+      ).toBe(true);
+      expect(conn('alice').ofType('video-update-ack')).toMatchObject([
+        { applied: true },
+      ]);
+    });
+
+    it('refuses an offline action when someone else changed the room, however many changes ago', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      const base = { ...room.playback };
+      const move = (user: string, second: number) =>
+        service.videoUpdate(
+          room.id,
+          user,
+          { playerState: { playerStatus: 'PLAYING', second, timestamp: NOW } },
+          conn(user),
+        );
+      // Bob's change first, then 40 of Alice's own: Bob's is long out of any short history.
+      move('bob', 7);
+      for (let i = 1; i <= 40; i++) move('alice', i * 10);
+      const pause = { playerStatus: 'PAUSE', second: 120, timestamp: NOW };
+      const offline = (user: string, baseVersion: typeof base) =>
+        service.videoUpdate(
+          room.id,
+          user,
+          { playerState: pause, baseVersion, ifUnchanged: true },
+          conn(user),
+        );
+      expect(offline('alice', base)).toBe(false);
+      // From after Bob's change, Alice's own 40 do not count against her.
+      expect(offline('alice', { ...base, seq: base.seq + 1 })).toBe(true);
+      // And 40 more of Alice's own, then one of Bob's: refused again.
+      const later = { ...room.playback };
+      for (let i = 1; i <= 40; i++) move('alice', 1000 + i * 10);
+      move('bob', 50);
+      expect(offline('alice', later)).toBe(false);
+      expect(conn('alice').ofType('video-update-ack').at(-1)).toMatchObject({
+        applied: false,
+        reason: 'changed',
+      });
+    });
+
+    it('refuses an offline action from another room instance with changes, or without a base', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      service.videoUpdate(
+        room.id,
+        'bob',
+        { playerState: playing },
+        conn('bob'),
+      );
+      conn('alice').clear();
+      const pause = { playerStatus: 'PAUSE', second: 120, timestamp: NOW };
+      service.videoUpdate(
+        room.id,
+        'alice',
+        {
+          playerState: pause,
+          baseVersion: { epoch: 'before-restart', seq: 7 },
+          ifUnchanged: true,
+        },
+        conn('alice'),
+      );
+      service.videoUpdate(
+        room.id,
+        'alice',
+        { playerState: pause, ifUnchanged: true },
+        conn('alice'),
+      );
+      expect(conn('alice').ofType('video-update-ack')).toMatchObject([
+        { applied: false, reason: 'changed' },
+        { applied: false, reason: 'changed' },
+      ]);
+      expect(room.playerState).toMatchObject(playing);
+    });
+
+    it('lets the later of two crossing changes win and sends its sender the result', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      const base = { ...room.playback };
+      // Bob's seek reaches the server first; Alice paused without having seen it.
+      const bobSeek = { playerStatus: 'PLAYING', second: 400, timestamp: NOW };
+      service.videoUpdate(
+        room.id,
+        'bob',
+        { playerState: bobSeek, baseVersion: base },
+        conn('bob'),
+      );
+      expect(conn('bob').messages).toHaveLength(1); // only the ack: Bob missed nothing
+      conn('alice').clear();
+      conn('bob').clear();
+
+      const pause = { playerStatus: 'PAUSE', second: 120, timestamp: NOW };
+      expect(
+        service.videoUpdate(
+          room.id,
+          'alice',
+          { playerState: pause, baseVersion: base },
+          conn('alice'),
+        ),
+      ).toBe(true);
+      expect(room.playerState).toEqual(pause);
+      expect(conn('bob').last()).toMatchObject({
+        action: 'sync-video',
+        initiatorId: 'alice',
+        state: pause,
+      });
+      // Alice's player shows Bob's seek (it arrived after she paused): she gets the room's
+      // resulting state to apply, after the ack.
+      expect(conn('alice').messages).toMatchObject([
+        { action: 'video-update-ack', applied: true, version: { seq: 2 } },
+        {
+          action: 'sync-video',
+          initiatorId: 'server',
+          state: pause,
+          version: { epoch: room.playback.epoch, seq: 2 },
+        },
+      ]);
+    });
+
+    it('counts a seek that only shows up as a later scheduled start', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      service.videoUpdate(
+        room.id,
+        'alice',
+        {
+          playerState: {
+            playerStatus: 'PLAYING',
+            second: 10,
+            timestamp: NOW - 5_000,
+          },
+        },
+        conn('alice'),
+      );
+      expect(room.playback.seq).toBe(1);
+      // The room is at 15 now; Bob seeks to 17, starting for everyone in 1.5 s. Projected to
+      // that start the old state would be at 16.5, but everyone jumps to 17 and holds.
+      service.videoUpdate(
+        room.id,
+        'bob',
+        {
+          playerState: {
+            playerStatus: 'PLAYING',
+            second: 17,
+            timestamp: NOW + 1_500,
+          },
+        },
+        conn('bob'),
+      );
+      expect(room.playback.seq).toBe(2);
+      // The same scheduled start re-sent is not a change.
+      service.videoUpdate(
+        room.id,
+        'alice',
+        {
+          playerState: {
+            playerStatus: 'PLAYING',
+            second: 17,
+            timestamp: NOW + 1_500,
+          },
+        },
+        conn('alice'),
+      );
+      expect(room.playback.seq).toBe(2);
+    });
+
+    it('corrects a sender whose change crossed an uncounted update of someone else', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      const playingNow = {
+        playerStatus: 'PLAYING',
+        second: 15,
+        timestamp: NOW,
+      };
+      service.videoUpdate(
+        room.id,
+        'alice',
+        { playerState: playingNow },
+        conn('alice'),
+      );
+      const base = { ...room.playback };
+      // Alice re-sends the same state (not a change), relayed to Bob all the same...
+      service.videoUpdate(
+        room.id,
+        'alice',
+        { playerState: { ...playingNow, second: 15.2 }, baseVersion: base },
+        conn('alice'),
+      );
+      expect(room.playback).toEqual(base);
+      conn('bob').clear();
+      // ...after Bob paused: his player now plays again, the room is paused.
+      service.videoUpdate(
+        room.id,
+        'bob',
+        {
+          playerState: { playerStatus: 'PAUSE', second: 15, timestamp: NOW },
+          baseVersion: base,
+        },
+        conn('bob'),
+      );
+      expect(conn('bob').messages).toMatchObject([
+        { action: 'video-update-ack', applied: true },
+        {
+          action: 'sync-video',
+          initiatorId: 'server',
+          state: { playerStatus: 'PAUSE', second: 15 },
+        },
+      ]);
+    });
+
+    it('echoes the update id in every kind of ack', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      service.videoUpdate(
+        room.id,
+        'bob',
+        { playerState: playing, updateId: 1 },
+        conn('bob'),
+      );
+      service.videoUpdate(
+        room.id,
+        'bob',
+        {
+          playerState: playing,
+          baseVersion: { epoch: 'gone', seq: 3 },
+          ifUnchanged: true,
+          updateId: 2,
+        },
+        conn('bob'),
+      );
+      service.videoUpdate('999', 'bob', { updateId: 3 }, conn('bob'));
+      await service.updateSettings(
+        room.id,
+        'alice',
+        { democracy: false },
+        conn('alice'),
+      );
+      service.videoUpdate(
+        room.id,
+        'bob',
+        { playerState: playing, updateId: 4 },
+        conn('bob'),
+      );
+      expect(conn('bob').ofType('video-update-ack')).toMatchObject([
+        { applied: true, updateId: 1 },
+        { applied: false, reason: 'changed', updateId: 2 },
+        { applied: false, reason: 'notInRoom', updateId: 3 },
+        { applied: false, reason: 'refused', updateId: 4 },
+      ]);
+    });
+
+    it('sends no correction when only the sender changed the room since its base', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      const base = { ...room.playback };
+      service.videoUpdate(
+        room.id,
+        'alice',
+        { playerState: playing, baseVersion: base },
+        conn('alice'),
+      );
+      // Sent before the first ack came back: same base, but the change since is her own.
+      service.videoUpdate(
+        room.id,
+        'alice',
+        {
+          playerState: { playerStatus: 'PAUSE', second: 30, timestamp: NOW },
+          baseVersion: base,
+        },
+        conn('alice'),
+      );
+      expect(conn('alice').ofType('sync-video')).toEqual([]);
+      expect(conn('alice').ofType('video-update-ack')).toHaveLength(2);
     });
 
     it('lets hosts control playback when democracy is off', async () => {
@@ -340,6 +1123,100 @@ describe('RoomService', () => {
     });
   });
 
+  describe('playback version', () => {
+    it('counts every member-made play/pause/seek/speed and video change', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      const { epoch } = room.playback;
+      expect(room.playback.seq).toBe(0);
+      const update = (playerState: object) =>
+        service.videoUpdate(
+          room.id,
+          'bob',
+          { playerState: playerState as never },
+          conn('bob'),
+        );
+      update({ playerStatus: 'PLAYING', second: 1, timestamp: NOW });
+      update({ playerStatus: 'PAUSE', second: 5, timestamp: NOW });
+      update({ playerStatus: 'PAUSE', second: 90, timestamp: NOW });
+      update({
+        playerStatus: 'PLAYING',
+        second: 90,
+        timestamp: NOW,
+        rate: 1.5,
+      });
+      expect(room.playback).toEqual({ epoch, seq: 4 });
+      expect(conn('alice').last()).toMatchObject({
+        version: { epoch, seq: 4 },
+      });
+      // Each sender learns the version its own change got, in order.
+      expect(
+        conn('bob')
+          .ofType('video-update-ack')
+          .map((m) => (m as { version: unknown }).version),
+      ).toEqual([1, 2, 3, 4].map((seq) => ({ epoch, seq })));
+      // A new video.
+      service.videoUpdate(
+        room.id,
+        'bob',
+        { video: { pageUrl: 'https://v.example/2' } },
+        conn('bob'),
+      );
+      expect(room.playback).toEqual({ epoch, seq: 5 });
+      // Only more details about the same video: no playback change.
+      service.videoUpdate(
+        room.id,
+        'bob',
+        { video: { pageUrl: 'https://v.example/2', title: 'Two' } },
+        conn('bob'),
+      );
+      expect(room.playback).toEqual({ epoch, seq: 5 });
+      expect(conn('bob').last()).toMatchObject({
+        action: 'video-update-ack',
+        applied: true,
+        version: { epoch, seq: 5 },
+      });
+      // The state the server hands out carries it.
+      const carol = new FakeConnection();
+      service.getState(room.id, carol);
+      expect(carol.last()).toMatchObject({ version: { epoch, seq: 5 } });
+    });
+
+    it('a refused update changes nothing', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      await service.updateSettings(
+        room.id,
+        'alice',
+        { democracy: false },
+        conn('alice'),
+      );
+      service.videoUpdate(
+        room.id,
+        'bob',
+        { playerState: { playerStatus: 'PLAYING', second: 1, timestamp: NOW } },
+        conn('bob'),
+      );
+      expect(room.playback.seq).toBe(0);
+      expect(conn('bob').ofType('video-update-ack')).toMatchObject([
+        { applied: false, version: { seq: 0 } },
+      ]);
+    });
+
+    it('every room instance gets its own epoch: a restored or recreated room starts afresh', async () => {
+      const { room } = await roomWith('alice', 'bob');
+      service.videoUpdate(
+        room.id,
+        'alice',
+        { playerState: { playerStatus: 'PLAYING', second: 1, timestamp: NOW } },
+        new FakeConnection(),
+      );
+      const before = room.playback;
+      service.detachAll(); // a server restart: the room is loaded from storage again
+      const back = await service.joinRoom(room.id, 'bob', new FakeConnection());
+      expect(back?.playback.seq).toBe(0);
+      expect(back?.playback.epoch).not.toBe(before.epoch);
+    });
+  });
+
   describe('getState', () => {
     it('replies only to the requester with initiator "server"', async () => {
       const { room, conn } = await roomWith('alice', 'bob');
@@ -352,9 +1229,93 @@ describe('RoomService', () => {
           video: { pageUrl: 'https://v.example' },
           initiatorId: 'server',
           serverTime: NOW,
+          version: { epoch: room.playback.epoch, seq: 0 },
         },
       ]);
       expect(conn('alice').messages).toEqual([]);
+    });
+  });
+
+  describe('touchActivity', () => {
+    let clock: number;
+    let touches: string[];
+
+    beforeEach(() => {
+      clock = NOW;
+      service = new RoomService(store, silentLogger, {
+        random: sequence(0.5, 0, 0.1, 0.2),
+        now: () => clock,
+      });
+      touches = [];
+      const touchMember = store.touchMember.bind(store);
+      store.touchMember = (roomId, userId) => {
+        touches.push(`${roomId}:${userId}`);
+        return touchMember(roomId, userId);
+      };
+    });
+
+    it('writes at most once per interval per user', async () => {
+      const { room } = await roomWith('alice', 'bob');
+      await service.touchActivity(room.id, 'alice');
+      await service.touchActivity(room.id, 'alice');
+      await service.touchActivity(room.id, 'bob');
+      clock += ACTIVITY_TOUCH_MS - 1;
+      await service.touchActivity(room.id, 'alice');
+      expect(touches).toEqual([`${room.id}:alice`, `${room.id}:bob`]);
+
+      clock += 1;
+      await service.touchActivity(room.id, 'alice');
+      expect(touches).toEqual([
+        `${room.id}:alice`,
+        `${room.id}:bob`,
+        `${room.id}:alice`,
+      ]);
+    });
+
+    it('keeps a room with pinging members from being pruned', async () => {
+      const DAY_MS = 24 * 60 * 60_000;
+      let storeClock = NOW;
+      const timedStore = new MemoryRoomStore(() => new Date(storeClock));
+      const timed = new RoomService(timedStore, silentLogger, {
+        random: sequence(0.5, 0, 0.1, 0.2),
+        now: () => storeClock,
+      });
+      const live = await timed.createRoom(
+        'alice',
+        new FakeConnection(),
+        undefined,
+      );
+      const idle = await timed.createRoom(
+        'bob',
+        new FakeConnection(),
+        undefined,
+      );
+      if (!live || !idle) throw new Error('rooms not created');
+
+      storeClock += DAY_MS + 60_000;
+      await timed.touchActivity(live.id, 'alice');
+      expect(
+        await timedStore.pruneIdleRooms(new Date(storeClock - DAY_MS)),
+      ).toBe(1);
+      expect(await timedStore.roomExists(live.id)).toBe(true);
+      expect(await timedStore.roomExists(idle.id)).toBe(false);
+    });
+
+    it('forgets a member who left, so the map does not grow', async () => {
+      const { room, conn } = await roomWith('alice', 'bob');
+      await service.touchActivity(room.id, 'bob');
+      await service.leaveRoom(room.id, 'bob', conn('bob'));
+      await service.joinRoom(room.id, 'bob', new FakeConnection());
+      await service.touchActivity(room.id, 'bob');
+      expect(touches).toEqual([`${room.id}:bob`, `${room.id}:bob`]);
+    });
+
+    it('logs a failed write instead of rejecting', async () => {
+      const { room } = await roomWith('alice');
+      store.touchMember = () => Promise.reject(new Error('db down'));
+      await expect(
+        service.touchActivity(room.id, 'alice'),
+      ).resolves.toBeUndefined();
     });
   });
 
@@ -370,7 +1331,12 @@ describe('RoomService', () => {
 
       expect(conn('bob').last()).toMatchObject({
         action: 'room-meta-update',
-        settings: { democracy: false, startDelayMs: 1500 },
+        settings: {
+          democracy: false,
+          startDelayMs: 1500,
+          gracePeriodSec: 0,
+          pauseWhenMemberDrops: false,
+        },
       });
       expect((await store.findRoom(room.id))?.settings.democracy).toBe(false);
     });
@@ -444,6 +1410,7 @@ describe('RoomService', () => {
         video: { pageUrl: 'https://v.example' },
         initiatorId: 'server',
         serverTime: NOW + 60_000,
+        version: { epoch: room.playback.epoch, seq: 1 },
       });
     });
 
@@ -486,7 +1453,12 @@ describe('RoomService', () => {
         name: '🍿🎬🚀',
         ownerId: 'alice',
         hosts: ['alice', 'carol'],
-        settings: { democracy: false, startDelayMs: 1500 },
+        settings: {
+          democracy: false,
+          startDelayMs: 1500,
+          gracePeriodSec: 0,
+          pauseWhenMemberDrops: false,
+        },
         videoUrl: 'https://v.example/film',
         video: { pageUrl: 'https://v.example/film' },
         playerState: restore.playerState,
@@ -784,5 +1756,714 @@ describe('RoomService', () => {
         }),
       ).toMatchObject({ ownerId: 'alice' });
     });
+  });
+});
+
+describe('RoomService pause when a member drops', () => {
+  let clock: number;
+  let store: MemoryRoomStore;
+  let service: RoomService;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clock = NOW;
+    store = new MemoryRoomStore();
+    service = new RoomService(store, silentLogger, {
+      random: sequence(0.5),
+      now: () => clock,
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** alice (owner), bob ("Olya") and carol, playing from 10 s at NOW; logs cleared. */
+  async function playingRoom(
+    settings: {
+      gracePeriodSec?: 0 | 10 | 30 | 60;
+      democracy?: boolean;
+      pauseWhenMemberDrops?: boolean;
+    } = {},
+  ) {
+    const conns = new Map<string, FakeConnection>();
+    const alice = new FakeConnection();
+    const room = await service.createRoom('alice', alice, 'https://v.example');
+    if (!room) throw new Error('room not created');
+    conns.set('alice', alice);
+    for (const [id, name] of [
+      ['bob', 'Olya'],
+      ['carol', 'Carol'],
+    ] as const) {
+      const c = new FakeConnection();
+      await service.joinRoom(room.id, id, c, undefined, name);
+      conns.set(id, c);
+    }
+    await service.updateSettings(
+      room.id,
+      'alice',
+      { pauseWhenMemberDrops: true, ...settings },
+      alice,
+    );
+    service.videoUpdate(
+      room.id,
+      'alice',
+      { playerState: { playerStatus: 'PLAYING', second: 10, timestamp: NOW } },
+      alice,
+    );
+    for (const c of conns.values()) c.clear();
+    const conn = (id: string) => conns.get(id) ?? new FakeConnection();
+    return { room, conn };
+  }
+
+  async function drop(roomId: string, userId: string, c: FakeConnection) {
+    c.isOpen = false;
+    await service.disconnect(roomId, userId, c);
+  }
+
+  it('is off by default and kept with the room settings', async () => {
+    const alice = new FakeConnection();
+    const room = await service.createRoom('alice', alice, 'https://v.example');
+    if (!room) throw new Error('room not created');
+    expect(room.settings.pauseWhenMemberDrops).toBe(false);
+    await service.updateSettings(
+      room.id,
+      'alice',
+      { pauseWhenMemberDrops: true },
+      alice,
+    );
+    expect((await store.findRoom(room.id))?.settings.pauseWhenMemberDrops).toBe(
+      true,
+    );
+  });
+
+  it('corrects a member whose change crossed the server pause for a wait', async () => {
+    const { room, conn } = await playingRoom();
+    const base = { ...room.playback };
+    clock = NOW + 5_000;
+    await drop(room.id, 'bob', conn('bob'));
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+    conn('alice').clear();
+    // Alice seeked before her player got the pause; then it applied the pause.
+    const seek = {
+      playerStatus: 'PLAYING',
+      second: 300,
+      timestamp: NOW + 5_000,
+    };
+    service.videoUpdate(
+      room.id,
+      'alice',
+      { playerState: seek, baseVersion: base },
+      conn('alice'),
+    );
+    expect(room.playerState).toEqual(seek);
+    expect(conn('alice').ofType('sync-video')).toMatchObject([
+      {
+        initiatorId: 'server',
+        state: { playerStatus: 'PLAYING', second: 300 },
+      },
+    ]);
+  });
+
+  it('does nothing while off', async () => {
+    const { room, conn } = await playingRoom({ pauseWhenMemberDrops: false });
+    clock = NOW + 5_000;
+    await drop(room.id, 'bob', conn('bob'));
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+    expect(conn('alice').ofType('waiting')).toEqual([]);
+    expect(conn('alice').ofType('sync-video')).toEqual([]);
+  });
+
+  it('with no grace period: pauses at once where the video is and says who it waits for', async () => {
+    const { room, conn } = await playingRoom();
+    clock = NOW + 5_000;
+    await drop(room.id, 'bob', conn('bob'));
+
+    const paused = {
+      playerStatus: 'PAUSE',
+      second: 15,
+      timestamp: NOW + 5_000,
+    };
+    expect(room.playerState).toEqual(paused);
+    for (const id of ['alice', 'carol']) {
+      expect(conn(id).ofType('member-left')).toHaveLength(1);
+      expect(conn(id).ofType('sync-video')).toEqual([
+        {
+          action: 'sync-video',
+          state: paused,
+          videoUrl: 'https://v.example',
+          video: { pageUrl: 'https://v.example' },
+          initiatorId: 'server',
+          serverTime: NOW + 5_000,
+          // The member version stays (seq); srv counts the server's pause.
+          version: { epoch: room.playback.epoch, seq: 1, srv: 1 },
+        },
+      ]);
+      expect(conn(id).last()).toEqual({
+        action: 'waiting',
+        users: [{ userId: 'bob', displayName: 'Olya' }],
+      });
+    }
+  });
+
+  it('with a grace period: waits only once it ran out', async () => {
+    const { room, conn } = await playingRoom({ gracePeriodSec: 10 });
+    await drop(room.id, 'bob', conn('bob'));
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+    expect(conn('alice').ofType('waiting')).toEqual([]);
+
+    clock = NOW + 10_000;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(room.playerState).toMatchObject({
+      playerStatus: 'PAUSE',
+      second: 20,
+    });
+    expect(conn('alice').ofType('waiting')).toHaveLength(1);
+  });
+
+  it('a member back within the grace period never pauses the room', async () => {
+    const { room, conn } = await playingRoom({ gracePeriodSec: 10 });
+    await drop(room.id, 'bob', conn('bob'));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await service.joinRoom(room.id, 'bob', new FakeConnection());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+    expect(conn('alice').ofType('waiting')).toEqual([]);
+  });
+
+  it('resumes with the start countdown when they are back', async () => {
+    const { room, conn } = await playingRoom();
+    clock = NOW + 5_000;
+    await drop(room.id, 'bob', conn('bob'));
+    conn('alice').clear();
+
+    clock = NOW + 60_000;
+    const bob = new FakeConnection();
+    await service.joinRoom(room.id, 'bob', bob, undefined, 'Olya');
+
+    const started = {
+      playerStatus: 'PLAYING',
+      second: 15,
+      timestamp: NOW + 60_000 + 1500,
+    };
+    expect(room.playerState).toEqual(started);
+    for (const c of [conn('alice'), conn('carol'), bob]) {
+      expect(c.ofType('waiting').at(-1)).toEqual({
+        action: 'waiting',
+        users: [],
+      });
+      expect(c.last()).toMatchObject({
+        action: 'sync-video',
+        state: started,
+        initiatorId: 'server',
+      });
+    }
+    // Asked before the start, the room still says "starts at 15 s after the countdown".
+    const late = new FakeConnection();
+    service.getState(room.id, late);
+    expect(late.last()).toMatchObject({ state: started });
+  });
+
+  it('its pause and resume keep the member version (seq), counted apart in srv', async () => {
+    const { room, conn } = await playingRoom();
+    const version = room.playback;
+    expect(version.srv).toBeUndefined();
+    clock = NOW + 5_000;
+    await drop(room.id, 'bob', conn('bob'));
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+    // No member changed anything: same epoch and seq; the server's pause is srv 1.
+    expect(conn('alice').ofType('sync-video').at(-1)).toMatchObject({
+      version: { ...version, srv: 1 },
+    });
+    clock = NOW + 60_000;
+    const bob = new FakeConnection();
+    await service.joinRoom(room.id, 'bob', bob, undefined, 'Olya');
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+    expect(room.playback).toEqual({ ...version, srv: 2 });
+    expect(bob.ofType('sync-video').at(-1)).toMatchObject({
+      version: { ...version, srv: 2 },
+    });
+    // A member's seek during the wait does count.
+    await drop(room.id, 'bob', bob);
+    service.videoUpdate(
+      room.id,
+      'carol',
+      { playerState: { playerStatus: 'PAUSE', second: 200, timestamp: clock } },
+      conn('carol'),
+    );
+    expect(room.playback).toEqual({ ...version, seq: version.seq + 1, srv: 3 });
+  });
+
+  it('refuses an offline action from before a wait for someone else, not for the sender', async () => {
+    const { room, conn } = await playingRoom();
+    const base = { ...room.playback };
+    const seek = { playerStatus: 'PLAYING', second: 300, timestamp: NOW };
+    // Bob drops: the server pauses for him. Alice, offline meanwhile, seeked from `base`.
+    await drop(room.id, 'bob', conn('bob'));
+    service.videoUpdate(
+      room.id,
+      'alice',
+      { playerState: seek, baseVersion: base, ifUnchanged: true },
+      conn('alice'),
+    );
+    expect(conn('alice').ofType('video-update-ack').at(-1)).toMatchObject({
+      applied: false,
+      reason: 'changed',
+    });
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+  });
+
+  it('applies an offline action from before a wait that was only for the sender', async () => {
+    const { room, conn } = await playingRoom();
+    const base = { ...room.playback };
+    const seek = { playerStatus: 'PLAYING', second: 300, timestamp: NOW };
+    // Carol dropped (the server paused for her) and came back (it resumed): her own wait.
+    await drop(room.id, 'carol', conn('carol'));
+    const carol = new FakeConnection();
+    await service.joinRoom(room.id, 'carol', carol, undefined, 'Carol');
+    service.videoUpdate(
+      room.id,
+      'carol',
+      { playerState: seek, baseVersion: base, ifUnchanged: true },
+      carol,
+    );
+    expect(carol.ofType('video-update-ack').at(-1)).toMatchObject({
+      applied: true,
+    });
+  });
+
+  it('applies an offline action after any number of waits only for the sender', async () => {
+    const { room, conn } = await playingRoom();
+    const base = { ...room.playback };
+    // Carol drops and comes back 40 times: 80 server pauses/resumes, all for her.
+    let carol = conn('carol');
+    for (let i = 0; i < 40; i++) {
+      await drop(room.id, 'carol', carol);
+      carol = new FakeConnection();
+      await service.joinRoom(room.id, 'carol', carol, undefined, 'Carol');
+    }
+    expect(room.playback).toEqual({ ...base, srv: 80 });
+    const seek = { playerStatus: 'PLAYING', second: 300, timestamp: NOW };
+    service.videoUpdate(
+      room.id,
+      'carol',
+      { playerState: seek, baseVersion: base, ifUnchanged: true },
+      carol,
+    );
+    expect(carol.ofType('video-update-ack').at(-1)).toMatchObject({
+      applied: true,
+    });
+    // Alice, whose base is from before them all, is refused: the waits were not hers.
+    service.videoUpdate(
+      room.id,
+      'alice',
+      { playerState: seek, baseVersion: base, ifUnchanged: true },
+      conn('alice'),
+    );
+    expect(conn('alice').ofType('video-update-ack').at(-1)).toMatchObject({
+      applied: false,
+      reason: 'changed',
+    });
+  });
+
+  it('resumes only when every awaited member is back', async () => {
+    const { room, conn } = await playingRoom();
+    await drop(room.id, 'bob', conn('bob'));
+    await drop(room.id, 'carol', conn('carol'));
+    expect(conn('alice').last()).toEqual({
+      action: 'waiting',
+      users: [
+        { userId: 'bob', displayName: 'Olya' },
+        { userId: 'carol', displayName: 'Carol' },
+      ],
+    });
+
+    await service.joinRoom(room.id, 'bob', new FakeConnection());
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+    expect(conn('alice').last()).toEqual({
+      action: 'waiting',
+      users: [{ userId: 'carol', displayName: 'Carol' }],
+    });
+
+    await service.joinRoom(room.id, 'carol', new FakeConnection());
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+  });
+
+  it('tells a newcomer whom the room waits for', async () => {
+    const { room, conn } = await playingRoom();
+    await drop(room.id, 'bob', conn('bob'));
+    const dave = new FakeConnection();
+    await service.joinRoom(room.id, 'dave', dave);
+    expect(dave.ofType('waiting')).toEqual([
+      { action: 'waiting', users: [{ userId: 'bob', displayName: 'Olya' }] },
+    ]);
+  });
+
+  it('an explicit leave does not pause the room', async () => {
+    const { room, conn } = await playingRoom();
+    await service.leaveRoom(room.id, 'bob', conn('bob'));
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+    expect(conn('alice').ofType('waiting')).toEqual([]);
+  });
+
+  it('in a host-only room only waits for a host', async () => {
+    const { room, conn } = await playingRoom({ democracy: false });
+    await drop(room.id, 'bob', conn('bob'));
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+    expect(conn('alice').ofType('waiting')).toEqual([]);
+
+    room.hosts.push('carol');
+    await drop(room.id, 'carol', conn('carol'));
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+    expect(conn('alice').ofType('waiting')).toHaveLength(1);
+  });
+
+  it('a room that was already paused shows the wait but stays paused after', async () => {
+    const { room, conn } = await playingRoom();
+    const pause = { playerStatus: 'PAUSE', second: 12, timestamp: NOW };
+    service.videoUpdate(
+      room.id,
+      'alice',
+      { playerState: pause },
+      conn('alice'),
+    );
+    conn('carol').clear();
+    await drop(room.id, 'bob', conn('bob'));
+    expect(conn('carol').ofType('sync-video')).toEqual([]);
+    expect(conn('carol').ofType('waiting')).toHaveLength(1);
+
+    await service.joinRoom(room.id, 'bob', new FakeConnection());
+    expect(room.playerState).toEqual(pause);
+    expect(conn('carol').last()).toEqual({ action: 'waiting', users: [] });
+  });
+
+  it('a play or seek during the wait ends it without resuming later', async () => {
+    for (const playerState of [
+      { playerStatus: 'PLAYING', second: 10, timestamp: NOW },
+      { playerStatus: 'PAUSE', second: 100, timestamp: NOW },
+    ]) {
+      const { room, conn } = await playingRoom();
+      await drop(room.id, 'bob', conn('bob'));
+      service.videoUpdate(room.id, 'carol', { playerState }, conn('carol'));
+      expect(conn('alice').last()).toEqual({ action: 'waiting', users: [] });
+
+      conn('alice').clear();
+      await service.joinRoom(room.id, 'bob', new FakeConnection());
+      expect(room.playerState).toMatchObject(playerState);
+      expect(conn('alice').ofType('waiting')).toEqual([]);
+      expect(conn('alice').ofType('sync-video')).toEqual([]);
+      await service.leaveRoom(room.id, 'alice', conn('alice'));
+      await service.leaveRoom(room.id, 'bob');
+      await service.leaveRoom(room.id, 'carol');
+    }
+  });
+
+  it('a repeated pause at the same spot does not end the wait', async () => {
+    const { room, conn } = await playingRoom();
+    await drop(room.id, 'bob', conn('bob'));
+    service.videoUpdate(
+      room.id,
+      'carol',
+      { playerState: { ...room.playerState } },
+      conn('carol'),
+    );
+    expect(conn('alice').last()).toMatchObject({
+      action: 'sync-video',
+      initiatorId: 'carol',
+    });
+    await service.joinRoom(room.id, 'bob', new FakeConnection());
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+  });
+
+  it('turning the setting off ends the wait', async () => {
+    const { room, conn } = await playingRoom();
+    await drop(room.id, 'bob', conn('bob'));
+    await service.updateSettings(
+      room.id,
+      'alice',
+      { pauseWhenMemberDrops: false },
+      conn('alice'),
+    );
+    expect(conn('carol').last()).toEqual({ action: 'waiting', users: [] });
+    await service.joinRoom(room.id, 'bob', new FakeConnection());
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+  });
+
+  it('forgets the wait when the room is deleted', async () => {
+    const { room, conn } = await playingRoom();
+    await drop(room.id, 'bob', conn('bob'));
+    await service.leaveRoom(room.id, 'alice', conn('alice'));
+    await service.leaveRoom(room.id, 'carol', conn('carol'));
+    expect(service.getRoom(room.id)).toBeUndefined();
+
+    // The same code, a new room: nothing of the old wait.
+    const bob = new FakeConnection();
+    await service.joinRoom(room.id, 'bob', bob, { ownerId: 'bob' });
+    expect(bob.ofType('waiting')).toEqual([]);
+  });
+});
+
+describe('RoomService buffering members', () => {
+  let clock: number;
+  let service: RoomService;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clock = NOW;
+    service = new RoomService(new MemoryRoomStore(), silentLogger, {
+      random: sequence(0.5),
+      now: () => clock,
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** alice (owner), bob ("Olya") and carol, playing from 10 s at NOW; logs cleared. */
+  async function playingRoom(
+    settings: { democracy?: boolean; pauseWhenMemberDrops?: boolean } = {},
+  ) {
+    const conns = new Map<string, FakeConnection>();
+    const alice = new FakeConnection();
+    const room = await service.createRoom('alice', alice, 'https://v.example');
+    if (!room) throw new Error('room not created');
+    conns.set('alice', alice);
+    for (const [id, name] of [
+      ['bob', 'Olya'],
+      ['carol', 'Carol'],
+    ] as const) {
+      const c = new FakeConnection();
+      await service.joinRoom(room.id, id, c, undefined, name);
+      conns.set(id, c);
+    }
+    await service.updateSettings(
+      room.id,
+      'alice',
+      { pauseWhenMemberDrops: true, ...settings },
+      alice,
+    );
+    service.videoUpdate(
+      room.id,
+      'alice',
+      { playerState: { playerStatus: 'PLAYING', second: 10, timestamp: NOW } },
+      alice,
+    );
+    for (const c of conns.values()) c.clear();
+    const conn = (id: string) => conns.get(id) ?? new FakeConnection();
+    return { room, conn };
+  }
+
+  const olya = (buffering: boolean) => ({
+    action: 'member-buffering',
+    userId: 'bob',
+    displayName: 'Olya',
+    buffering,
+  });
+
+  it('tells the others, once per change, without pausing while the setting is off', async () => {
+    const { room, conn } = await playingRoom({ pauseWhenMemberDrops: false });
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    for (const id of ['alice', 'carol'])
+      expect(conn(id).ofType('member-buffering')).toEqual([olya(true)]);
+    expect(conn('bob').ofType('member-buffering')).toEqual([]);
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+    expect(conn('alice').ofType('waiting')).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    service.setBuffering(room.id, 'bob', false, conn('bob'));
+    service.setBuffering(room.id, 'bob', false, conn('bob'));
+    expect(conn('alice').ofType('member-buffering')).toEqual([
+      olya(true),
+      olya(false),
+    ]);
+  });
+
+  it('ignores a report from a socket that is not the member', async () => {
+    const { room, conn } = await playingRoom();
+    service.setBuffering(room.id, 'bob', true, new FakeConnection());
+    service.setBuffering(room.id, 'dave', true, new FakeConnection());
+    service.setBuffering('999', 'bob', true, conn('bob'));
+    expect(conn('alice').ofType('member-buffering')).toEqual([]);
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+  });
+
+  it('pauses a playing room and resumes with the countdown when they recover', async () => {
+    const { room, conn } = await playingRoom();
+    clock = NOW + 5_000;
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    expect(room.playerState).toEqual({
+      playerStatus: 'PAUSE',
+      second: 15,
+      timestamp: NOW + 5_000,
+    });
+    expect(conn('carol').last()).toEqual({
+      action: 'waiting',
+      users: [{ userId: 'bob', displayName: 'Olya' }],
+    });
+    // The buffering member is paused with everyone.
+    expect(conn('bob').ofType('sync-video')).toHaveLength(1);
+
+    clock = NOW + 8_000;
+    service.setBuffering(room.id, 'bob', false, conn('bob'));
+    const started = {
+      playerStatus: 'PLAYING',
+      second: 15,
+      timestamp: NOW + 8_000 + 1500,
+    };
+    expect(room.playerState).toEqual(started);
+    for (const id of ['alice', 'carol', 'bob']) {
+      expect(conn(id).ofType('waiting').at(-1)).toEqual({
+        action: 'waiting',
+        users: [],
+      });
+      expect(conn(id).last()).toMatchObject({ state: started });
+    }
+    expect(conn('alice').ofType('member-buffering').at(-1)).toEqual(
+      olya(false),
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('its pause and resume keep the member version (seq)', async () => {
+    const { room, conn } = await playingRoom();
+    const version = room.playback;
+    clock = NOW + 5_000;
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+    clock = NOW + 8_000;
+    service.setBuffering(room.id, 'bob', false, conn('bob'));
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+    // No member changed anything (same seq); the server's pause and resume are srv 1, 2.
+    expect(room.playback).toEqual({ ...version, srv: 2 });
+    expect(conn('alice').ofType('sync-video').at(-1)).toMatchObject({
+      version: { ...version, srv: 2 },
+    });
+  });
+
+  it('waits at most BUFFERING_MAX_WAIT_MS, then plays on until they buffer again', async () => {
+    const { room, conn } = await playingRoom();
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    await vi.advanceTimersByTimeAsync(BUFFERING_MAX_WAIT_MS - 1);
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+
+    clock = NOW + BUFFERING_MAX_WAIT_MS;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(room.playerState).toEqual({
+      playerStatus: 'PLAYING',
+      second: 10,
+      timestamp: NOW + BUFFERING_MAX_WAIT_MS + 1500,
+    });
+    expect(conn('alice').ofType('waiting').at(-1)).toEqual({
+      action: 'waiting',
+      users: [],
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Still buffering: no new wait; recovering ends the notice only.
+    conn('alice').clear();
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    service.setBuffering(room.id, 'bob', false, conn('bob'));
+    expect(conn('alice').messages).toEqual([olya(false)]);
+
+    // Buffering again after recovering holds the room again.
+    clock = NOW + 30_000;
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+  });
+
+  it('buffering that starts while the room is paused does not hold it', async () => {
+    const { room, conn } = await playingRoom();
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    // carol's buffering starts while the room is already paused: it does not hold it.
+    service.setBuffering(room.id, 'carol', true, conn('carol'));
+    service.setBuffering(room.id, 'bob', false, conn('bob'));
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+  });
+
+  it('in a host-only room only a host holds it', async () => {
+    const { room, conn } = await playingRoom({ democracy: false });
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    expect(conn('alice').ofType('member-buffering')).toEqual([olya(true)]);
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+    expect(vi.getTimerCount()).toBe(0);
+
+    service.setBuffering(room.id, 'alice', true, conn('alice'));
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+  });
+
+  it('a manual play ends the wait and stops the timer', async () => {
+    const { room, conn } = await playingRoom();
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    service.videoUpdate(
+      room.id,
+      'carol',
+      { playerState: { playerStatus: 'PLAYING', second: 15, timestamp: NOW } },
+      conn('carol'),
+    );
+    expect(conn('alice').ofType('waiting').at(-1)).toEqual({
+      action: 'waiting',
+      users: [],
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    conn('alice').clear();
+    service.setBuffering(room.id, 'bob', false, conn('bob'));
+    expect(conn('alice').messages).toEqual([olya(false)]);
+  });
+
+  it('an explicit leave clears the notice and the wait, and resumes', async () => {
+    const { room, conn } = await playingRoom();
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    await service.leaveRoom(room.id, 'bob', conn('bob'));
+    expect(conn('alice').ofType('member-buffering').at(-1)).toEqual(
+      olya(false),
+    );
+    expect(conn('alice').ofType('waiting').at(-1)).toEqual({
+      action: 'waiting',
+      users: [],
+    });
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a buffering member who drops is awaited once, as a dropped member', async () => {
+    const { room, conn } = await playingRoom();
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    conn('bob').isOpen = false;
+    await service.disconnect(room.id, 'bob', conn('bob'));
+    expect(conn('alice').last()).toEqual({
+      action: 'waiting',
+      users: [{ userId: 'bob', displayName: 'Olya' }],
+    });
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+    // No max wait for a dropped member.
+    await vi.advanceTimersByTimeAsync(BUFFERING_MAX_WAIT_MS * 2);
+    expect(room.playerState.playerStatus).toBe('PAUSE');
+
+    await service.joinRoom(room.id, 'bob', new FakeConnection());
+    expect(room.playerState.playerStatus).toBe('PLAYING');
+  });
+
+  it('tells a newcomer who is buffering', async () => {
+    const { room, conn } = await playingRoom({ pauseWhenMemberDrops: false });
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    const dave = new FakeConnection();
+    await service.joinRoom(room.id, 'dave', dave);
+    expect(dave.ofType('member-buffering')).toEqual([olya(true)]);
+  });
+
+  it('forgets buffering and its timer when the room is deleted or detached', async () => {
+    const first = await playingRoom();
+    service.setBuffering(first.room.id, 'bob', true, first.conn('bob'));
+    for (const id of ['alice', 'bob', 'carol'])
+      await service.leaveRoom(first.room.id, id);
+    expect(service.getRoom(first.room.id)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const { room, conn } = await playingRoom();
+    service.setBuffering(room.id, 'bob', true, conn('bob'));
+    expect(vi.getTimerCount()).toBe(1);
+    service.detachAll();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

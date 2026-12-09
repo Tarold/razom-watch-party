@@ -11,8 +11,10 @@ import type { Logger } from '../logger.js';
 import {
   type ClientMessage,
   type ServerMessage,
+  droppedVideoUpdateAck,
   errorMessage,
   parseClientMessage,
+  peekMessage,
 } from '../protocol.js';
 
 const MAX_PAYLOAD_BYTES = 64 * 1024;
@@ -125,6 +127,7 @@ export function createSyncServer({
           message.userId,
           session,
           message.payload?.url,
+          message.displayName,
         );
         if (room) session.roomId = room.id;
         break;
@@ -136,6 +139,7 @@ export function createSyncServer({
           message.userId,
           session,
           message.restore,
+          message.displayName,
         );
         if (room) session.roomId = room.id;
         break;
@@ -151,11 +155,31 @@ export function createSyncServer({
         service.getState(message.roomId, session);
         break;
       case 'video-update':
-        if (!inSessionRoom(session, message.roomId, { quiet: true })) break;
+        if (!inSessionRoom(session, message.roomId, { quiet: true })) {
+          // Every video-update is acked: the client counts acks to match them.
+          session.send(
+            droppedVideoUpdateAck(
+              'notInRoom',
+              Date.now(),
+              message.payload.updateId,
+            ),
+          );
+          break;
+        }
         service.videoUpdate(
           message.roomId,
           message.userId,
           message.payload,
+          session,
+        );
+        break;
+      case 'buffering':
+        // From a socket not in this room (still joining, or left): dropped quietly.
+        if (!inSessionRoom(session, message.roomId, { quiet: true })) break;
+        service.setBuffering(
+          message.roomId,
+          message.userId,
+          message.payload.buffering,
           session,
         );
         break;
@@ -177,6 +201,18 @@ export function createSyncServer({
     if (roomId && userId) await service.leaveRoom(roomId, userId, session);
   }
 
+  /** Acks a video-update that was rejected before reaching the queue, in the queue's order. */
+  function ackInvalid(session: ClientSession, updateId: number | undefined) {
+    void session
+      .enqueue(() => {
+        session.send(droppedVideoUpdateAck('invalid', Date.now(), updateId));
+        return Promise.resolve();
+      })
+      .catch((err: unknown) => {
+        logger.error({ err }, 'Failed to ack a rejected video-update');
+      });
+  }
+
   const sessions = new WeakMap<WebSocket, ClientSession>();
 
   wss.on('connection', (socket) => {
@@ -187,7 +223,8 @@ export function createSyncServer({
     });
 
     socket.on('message', (data: RawData) => {
-      const parsed = parseClientMessage(rawToString(data));
+      const raw = rawToString(data);
+      const parsed = parseClientMessage(raw);
       if (!parsed.ok) {
         logger.warn({ error: parsed.error }, 'Rejected client message');
         session.send({
@@ -195,6 +232,11 @@ export function createSyncServer({
           message: parsed.error,
           code: 'invalidMessage',
         });
+        // Every video-update is acked, even one that failed validation (see video-update-ack),
+        // in order: behind the messages already queued, like the acks of valid ones.
+        const peeked = peekMessage(raw);
+        if (peeked.action === 'video-update')
+          ackInvalid(session, peeked.updateId);
         return;
       }
       const message = parsed.message;
@@ -207,6 +249,8 @@ export function createSyncServer({
           'Rejected message with a different user id',
         );
         session.send(errorMessage('identityMismatch'));
+        if (message.action === 'video-update')
+          ackInvalid(session, message.payload.updateId);
         return;
       }
       // Clock sync measures the round trip, so a ping must not wait behind database work.
@@ -216,6 +260,10 @@ export function createSyncServer({
           clientTime: message.clientTime,
           serverTime: Date.now(),
         });
+        // A live member's pings keep the room from being pruned. After the pong, never awaited:
+        // the write must not delay the pong or this socket's queue (it logs its own errors).
+        if (session.roomId !== null)
+          void service.touchActivity(session.roomId, message.userId);
         return;
       }
       void session
@@ -228,7 +276,13 @@ export function createSyncServer({
     socket.on('close', () => {
       if (shuttingDown) return; // keep rooms persisted so clients can rejoin after restart
       void session
-        .enqueue(() => leaveCurrentRoom(session))
+        .enqueue(async () => {
+          const { roomId, userId } = session;
+          session.roomId = null;
+          // A drop, unlike leave-room, may wait out the room's grace period.
+          if (roomId && userId)
+            await service.disconnect(roomId, userId, session);
+        })
         .catch((err: unknown) => {
           logger.error({ err }, 'Failed to clean up closed connection');
         });

@@ -7,6 +7,8 @@ import { silentLogger } from '../helpers.js';
 import { TestClient } from '../ws-client.js';
 import { freshDatabase, testDatabaseUrl, truncateAll } from './db.js';
 
+const GRACE_MS_PER_SEC = 20;
+
 /** End-to-end: real WebSocket clients against the server backed by real PostgreSQL. */
 describe('WebSocket server with PostgreSQL', () => {
   let pool: pg.Pool;
@@ -21,6 +23,8 @@ describe('WebSocket server with PostgreSQL', () => {
         DATABASE_URL: testDatabaseUrl(),
       }),
       silentLogger,
+      // Grace periods pass 50x faster: 10 s takes 200 ms, 30 s takes 600 ms.
+      { graceMsPerSec: GRACE_MS_PER_SEC },
     );
   }
 
@@ -66,7 +70,7 @@ describe('WebSocket server with PostgreSQL', () => {
     expect(joined).toMatchObject({
       roomId: expect.stringMatching(/^\d{3}$/) as string,
       isOwner: true,
-      settings: { democracy: true, startDelayMs: 1500 },
+      settings: { democracy: true, startDelayMs: 1500, gracePeriodSec: 0 },
       videoUrl: 'https://video.example/1',
     });
     const { roomId } = joined;
@@ -86,6 +90,7 @@ describe('WebSocket server with PostgreSQL', () => {
     expect(await bob.next('sync-video')).toMatchObject({
       state: { playerStatus: 'INIT', second: 0 },
       initiatorId: 'server',
+      version: { seq: 0 },
     });
 
     const playerState = { playerStatus: 'PLAYING', second: 42.5, timestamp: 1 };
@@ -98,7 +103,16 @@ describe('WebSocket server with PostgreSQL', () => {
       video: { pageUrl: 'https://video.example/1' },
       initiatorId: 'user_2',
       serverTime: expect.any(Number) as number,
+      // bob's play is the room's first member-made playback change.
+      version: { epoch: expect.any(String) as string, seq: 1 },
     });
+    // bob learns the version his change got from the ack, sent to him alone (read first:
+    // expectNone below skips past it).
+    expect(await bob.next('video-update-ack')).toMatchObject({
+      applied: true,
+      version: { seq: 1 },
+    });
+    await alice.expectNone('video-update-ack');
     await bob.expectNone('sync-video');
 
     alice.send({
@@ -107,7 +121,7 @@ describe('WebSocket server with PostgreSQL', () => {
       payload: { settings: { democracy: false } },
     });
     expect(await bob.next('room-meta-update')).toMatchObject({
-      settings: { democracy: false, startDelayMs: 1500 },
+      settings: { democracy: false, startDelayMs: 1500, gracePeriodSec: 0 },
     });
 
     // Bob is no longer allowed to control playback; the update is dropped and Bob gets the
@@ -180,6 +194,240 @@ describe('WebSocket server with PostgreSQL', () => {
     await expect.poll(() => store.roomExists(roomId)).toBe(false);
   });
 
+  it('tells the others when a member drops and when they come back', async () => {
+    const alice = await client('user_1');
+    const { roomId } = await createRoom(alice);
+    const bob = await client('user_2');
+    bob.send({ action: 'join-room', roomId, displayName: 'Olya' });
+    await bob.next('joined');
+
+    await bob.close();
+    expect(await alice.next('member-left')).toEqual({
+      action: 'member-left',
+      userId: 'user_2',
+      displayName: 'Olya',
+    });
+
+    const bobAgain = await client('user_2');
+    bobAgain.send({ action: 'join-room', roomId, displayName: 'Olya' });
+    await bobAgain.next('joined');
+    expect(await alice.next('member-returned')).toEqual({
+      action: 'member-returned',
+      userId: 'user_2',
+      displayName: 'Olya',
+    });
+    await bobAgain.expectNone('member-returned');
+  });
+
+  describe('grace period', () => {
+    async function roomWithGrace(gracePeriodSec: number) {
+      const alice = await client('user_1');
+      const { roomId } = await createRoom(alice);
+      await alice.next('room-meta-update');
+      alice.send({
+        action: 'update-settings',
+        roomId,
+        payload: { settings: { gracePeriodSec } },
+      });
+      expect(await alice.next('room-meta-update')).toMatchObject({
+        settings: { gracePeriodSec },
+      });
+      const bob = await client('user_2');
+      bob.send({ action: 'join-room', roomId, displayName: 'Olya' });
+      expect(await bob.next('joined')).toMatchObject({
+        settings: { gracePeriodSec },
+      });
+      await alice.next('room-meta-update');
+      return { alice, bob, roomId };
+    }
+
+    it('announces nothing when a member reconnects within the grace period', async () => {
+      const { alice, bob, roomId } = await roomWithGrace(30);
+
+      await bob.close();
+      const bobAgain = await client('user_2');
+      bobAgain.send({ action: 'join-room', roomId, displayName: 'Olya' });
+      await bobAgain.next('joined');
+
+      // Well past the 30 s (600 ms here) since the drop.
+      await alice.expectNone('member-left', 30 * GRACE_MS_PER_SEC + 300);
+      await alice.expectNone('member-returned', 0);
+      expect(await new PostgresRoomStore(pool).findRoom(roomId)).toMatchObject({
+        settings: { gracePeriodSec: 30 },
+      });
+    });
+
+    it('announces a member who stays away past the grace period as left, then as returned', async () => {
+      const { alice, bob, roomId } = await roomWithGrace(10);
+
+      const droppedAt = Date.now();
+      await bob.close();
+      expect(await alice.next('member-left')).toEqual({
+        action: 'member-left',
+        userId: 'user_2',
+        displayName: 'Olya',
+      });
+      expect(Date.now() - droppedAt).toBeGreaterThanOrEqual(
+        10 * GRACE_MS_PER_SEC - 20,
+      );
+      expect(await alice.next('room-meta-update')).toMatchObject({
+        users: ['user_1'],
+      });
+
+      const bobAgain = await client('user_2');
+      bobAgain.send({ action: 'join-room', roomId, displayName: 'Olya' });
+      await bobAgain.next('joined');
+      expect(await alice.next('member-returned')).toEqual({
+        action: 'member-returned',
+        userId: 'user_2',
+        displayName: 'Olya',
+      });
+    });
+  });
+
+  it('pauses for a member who dropped and resumes with the countdown when they are back', async () => {
+    const alice = await client('user_1');
+    const { roomId } = await createRoom(alice);
+    await alice.next('room-meta-update');
+    alice.send({
+      action: 'update-settings',
+      roomId,
+      payload: { settings: { pauseWhenMemberDrops: true, gracePeriodSec: 10 } },
+    });
+    expect(await alice.next('room-meta-update')).toMatchObject({
+      settings: { pauseWhenMemberDrops: true },
+    });
+    expect(await new PostgresRoomStore(pool).findRoom(roomId)).toMatchObject({
+      settings: { pauseWhenMemberDrops: true },
+    });
+    const bob = await client('user_2');
+    bob.send({ action: 'join-room', roomId, displayName: 'Olya' });
+    await bob.next('joined');
+    await alice.next('room-meta-update');
+    alice.send({
+      action: 'video-update',
+      roomId,
+      payload: {
+        playerState: {
+          playerStatus: 'PLAYING',
+          second: 10,
+          timestamp: Date.now(),
+        },
+      },
+    });
+    await bob.next('sync-video');
+
+    await bob.close();
+    await alice.next('member-left');
+    expect(await alice.next('sync-video')).toMatchObject({
+      state: { playerStatus: 'PAUSE' },
+      initiatorId: 'server',
+    });
+    expect(await alice.next('waiting')).toEqual({
+      action: 'waiting',
+      users: [{ userId: 'user_2', displayName: 'Olya' }],
+    });
+
+    const bobAgain = await client('user_2');
+    bobAgain.send({ action: 'join-room', roomId, displayName: 'Olya' });
+    await bobAgain.next('joined');
+    expect(await bobAgain.next('waiting')).toEqual({
+      action: 'waiting',
+      users: [],
+    });
+    expect(await alice.next('waiting')).toEqual({
+      action: 'waiting',
+      users: [],
+    });
+    const resumed = await alice.next('sync-video');
+    expect(resumed).toMatchObject({
+      state: { playerStatus: 'PLAYING' },
+      initiatorId: 'server',
+    });
+    // The room's start delay (1500 ms): everyone starts together after the countdown.
+    expect(resumed.state.timestamp - resumed.serverTime).toBe(1500);
+  });
+
+  it('tells the others who is buffering and waits for them until they recover', async () => {
+    const alice = await client('user_1');
+    const { roomId } = await createRoom(alice);
+    await alice.next('room-meta-update');
+    alice.send({
+      action: 'update-settings',
+      roomId,
+      payload: { settings: { pauseWhenMemberDrops: true } },
+    });
+    await alice.next('room-meta-update');
+    const bob = await client('user_2');
+    bob.send({ action: 'join-room', roomId, displayName: 'Olya' });
+    await bob.next('joined');
+    await alice.next('room-meta-update');
+    alice.send({
+      action: 'video-update',
+      roomId,
+      payload: {
+        playerState: {
+          playerStatus: 'PLAYING',
+          second: 10,
+          timestamp: Date.now(),
+        },
+      },
+    });
+    await bob.next('sync-video');
+
+    bob.send({ action: 'buffering', roomId, payload: { buffering: true } });
+    expect(await alice.next('member-buffering')).toEqual({
+      action: 'member-buffering',
+      userId: 'user_2',
+      displayName: 'Olya',
+      buffering: true,
+    });
+    expect(await alice.next('sync-video')).toMatchObject({
+      state: { playerStatus: 'PAUSE' },
+      initiatorId: 'server',
+    });
+    expect(await alice.next('waiting')).toEqual({
+      action: 'waiting',
+      users: [{ userId: 'user_2', displayName: 'Olya' }],
+    });
+
+    bob.send({ action: 'buffering', roomId, payload: { buffering: false } });
+    expect(await alice.next('member-buffering')).toMatchObject({
+      buffering: false,
+    });
+    expect(await alice.next('waiting')).toEqual({
+      action: 'waiting',
+      users: [],
+    });
+    const resumed = await alice.next('sync-video');
+    expect(resumed).toMatchObject({
+      state: { playerStatus: 'PLAYING' },
+      initiatorId: 'server',
+    });
+    expect(resumed.state.timestamp - resumed.serverTime).toBe(1500);
+  });
+
+  it("records a member's ping as activity in users.last_active", async () => {
+    const alice = await client('user_1');
+    const { roomId } = await createRoom(alice);
+    await pool.query(
+      `UPDATE users SET last_active = now() - interval '2 days' WHERE id = 'user_1'`,
+    );
+    const age = async () => {
+      const { rows } = await pool.query<{ last_active: Date }>(
+        `SELECT last_active FROM users WHERE id = 'user_1' AND room_id = $1`,
+        [roomId],
+      );
+      return Date.now() - (rows[0]?.last_active.getTime() ?? 0);
+    };
+    expect(await age()).toBeGreaterThan(60_000);
+
+    alice.send({ action: 'ping', clientTime: 1 });
+    await alice.next('pong');
+    // Written after the pong, not awaited by it: poll briefly.
+    await expect.poll(age, { timeout: 2000 }).toBeLessThan(60_000);
+  });
+
   it('keeps rooms across a server restart so clients can rejoin', async () => {
     const alice = await client('user_1');
     const { roomId, roomName } = await createRoom(alice);
@@ -200,7 +448,7 @@ describe('WebSocket server with PostgreSQL', () => {
       roomId,
       roomName,
       isOwner: true,
-      settings: { democracy: false, startDelayMs: 1500 },
+      settings: { democracy: false, startDelayMs: 1500, gracePeriodSec: 0 },
     });
   });
 });

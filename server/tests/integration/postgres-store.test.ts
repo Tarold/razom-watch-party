@@ -3,7 +3,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PostgresRoomStore } from '../../src/persistence/postgres-store.js';
 import { freshDatabase, truncateAll } from './db.js';
 
-const DEFAULTS = { democracy: true, startDelayMs: 1500 };
+const DEFAULTS = {
+  democracy: true,
+  startDelayMs: 1500,
+  gracePeriodSec: 0 as const,
+  pauseWhenMemberDrops: false,
+};
 
 describe('PostgresRoomStore', () => {
   let pool: pg.Pool;
@@ -61,10 +66,14 @@ describe('PostgresRoomStore', () => {
     await store.updateSettings('123', {
       democracy: false,
       startDelayMs: 0,
+      gracePeriodSec: 30,
+      pauseWhenMemberDrops: true,
     });
     expect((await store.findRoom('123'))?.settings).toEqual({
       democracy: false,
       startDelayMs: 0,
+      gracePeriodSec: 30,
+      pauseWhenMemberDrops: true,
     });
   });
 
@@ -126,5 +135,24 @@ describe('PostgresRoomStore', () => {
     expect(await store.pruneIdleRooms(cutoff)).toBe(1);
     expect(await store.roomExists('111')).toBe(false);
     expect(await store.roomExists('222')).toBe(true);
+  });
+
+  it('touchMember refreshes last_active only for a member of that room', async () => {
+    await seedRoom('111', 'alice');
+    await pool.query(
+      `UPDATE users SET last_active = now() - interval '2 days' WHERE id = 'alice'`,
+    );
+    await store.touchMember('222', 'alice');
+    await store.touchMember('111', 'nobody');
+    const lastActive = async () =>
+      (
+        await pool.query<{ last_active: Date }>(
+          `SELECT last_active FROM users WHERE id = 'alice'`,
+        )
+      ).rows[0]?.last_active.getTime() ?? 0;
+    expect(Date.now() - (await lastActive())).toBeGreaterThan(60_000);
+
+    await store.touchMember('111', 'alice');
+    expect(Date.now() - (await lastActive())).toBeLessThan(60_000);
   });
 });

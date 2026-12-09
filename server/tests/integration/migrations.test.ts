@@ -37,6 +37,8 @@ describe('migrations', () => {
       '003_use_timestamptz.sql',
       '004_start_delay.sql',
       '005_drop_auto_sync_url.sql',
+      '006_grace_period.sql',
+      '007_pause_when_member_drops.sql',
     ]);
 
     // Existing rows keep their values; new rows get the runtime defaults.
@@ -48,13 +50,35 @@ describe('migrations', () => {
       room_id: string;
       democracy: boolean;
       start_delay_ms: number;
+      grace_period_sec: number;
+      pause_when_member_drops: boolean;
     }>(
-      'SELECT room_id, democracy, start_delay_ms FROM room_settings ORDER BY room_id',
+      'SELECT room_id, democracy, start_delay_ms, grace_period_sec, pause_when_member_drops FROM room_settings ORDER BY room_id',
     );
     expect(rows).toEqual([
-      { room_id: '111', democracy: false, start_delay_ms: 1500 },
-      { room_id: '222', democracy: true, start_delay_ms: 1500 },
+      {
+        room_id: '111',
+        democracy: false,
+        start_delay_ms: 1500,
+        grace_period_sec: 0,
+        pause_when_member_drops: false,
+      },
+      {
+        room_id: '222',
+        democracy: true,
+        start_delay_ms: 1500,
+        grace_period_sec: 0,
+        pause_when_member_drops: false,
+      },
     ]);
+  });
+
+  it('only stores the offered grace periods', async () => {
+    await expect(
+      pool.query(
+        `UPDATE room_settings SET grace_period_sec = 15 WHERE room_id = '111'`,
+      ),
+    ).rejects.toThrow(/grace_period_sec/);
   });
 
   it('is idempotent', async () => {

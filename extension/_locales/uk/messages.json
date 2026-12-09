@@ -35,6 +35,12 @@
   "btnNewTab": {
     "message": "У новій вкладці"
   },
+  "btnSync": {
+    "message": "Синхронізувати"
+  },
+  "bannerAckMissing": {
+    "message": "Сервер не підтвердив вашу останню дію (пуск, пауза чи перемотка): відео може бути не синхронне з кімнатою."
+  },
   "btnLater": {
     "message": "Пізніше"
   },
@@ -55,6 +61,12 @@
   },
   "toastSynced": {
     "message": "Синхронізовано ✅"
+  },
+  "toastResynced": {
+    "message": "Синхронізовано ($1 с)"
+  },
+  "toastRoomMovedOn": {
+    "message": "Кімната вже на $1, синхронізовано"
   },
   "createRoom": {
     "message": "Створити кімнату"
@@ -116,6 +128,15 @@
   "startDelay": {
     "message": "Старт через, с"
   },
+  "gracePeriod": {
+    "message": "Чекати на того, хто відпав, с"
+  },
+  "gracePeriodOff": {
+    "message": "Ні"
+  },
+  "gracePeriodHint": {
+    "message": "Скільки той, у кого обірвався зв'язок, ще вважається присутнім. Повернеться вчасно — ніхто не побачить, що він виходив"
+  },
   "unsync": {
     "message": "Відключити відео"
   },
@@ -166,5 +187,65 @@
   },
   "unmutePrompt": {
     "message": "🔇 Браузер вимкнув звук — натисни, щоб увімкнути"
+  },
+  "connLost": {
+    "message": "⚠ Зв'язок втрачено — перепідключення…"
+  },
+  "connRetryIn": {
+    "message": "Наступна спроба через $1 с"
+  },
+  "connRetryNow": {
+    "message": "Пробуємо зараз…"
+  },
+  "connBack": {
+    "message": "✓ Знову разом"
+  },
+  "toastMemberLeft": {
+    "message": "$1 відключається"
+  },
+  "toastMemberBack": {
+    "message": "$1 повертається"
+  },
+  "memberSomeone": {
+    "message": "Хтось"
+  },
+  "prefDisplayName": {
+    "message": "Ваше імʼя"
+  },
+  "prefDisplayNameHint": {
+    "message": "Його бачать інші, коли ви відключаєтеся чи повертаєтеся"
+  },
+  "rejoinRoom": {
+    "message": "Повернутися в кімнату «$1»?"
+  },
+  "rejoin": {
+    "message": "Повернутися"
+  },
+  "errIdentityMismatch": {
+    "message": "Ваш ідентифікатор змінився під час сеансу"
+  },
+  "connFailed": {
+    "message": "⚠ Не вдається перепідключитися"
+  },
+  "cantReconnect": {
+    "message": "Не вдається перепідключитися: $1"
+  },
+  "pauseWhenMemberDrops": {
+    "message": "Пауза, поки того, хто відпав, немає"
+  },
+  "pauseWhenMemberDropsHint": {
+    "message": "Коли в когось обривається зв'язок (після очікування вище), пауза для всіх, а коли повернеться — старт з відліком. Також до 15 с чекає на того, у кого буферизується відео. У кімнаті лише для ведучих: тільки ведучі"
+  },
+  "waitingFor": {
+    "message": "Чекаємо $1…"
+  },
+  "bufferingOne": {
+    "message": "$1 буферизує…"
+  },
+  "bufferingMany": {
+    "message": "$1 буферизують…"
+  },
+  "waitingSomeone": {
+    "message": "когось"
   }
 }

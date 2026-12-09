@@ -26,7 +26,10 @@ const ready = (async () => {
       'syncFrame',
       'suspended',
       'syncGroups',
+      'offerVideo',
     ]);
+    const session = await chrome.storage.session.get('offlineAction');
+    offlineAction = session.offlineAction || null;
     if (res.clock && typeof res.clock.offset === 'number') clockOffset = res.clock.offset;
     if (res.roomState) roomState = res.roomState;
     roomVideo = res.roomVideo || null;
@@ -34,6 +37,7 @@ const ready = (async () => {
     syncFrame = res.syncFrame || null;
     suspended = Boolean(res.suspended);
     syncGroups = res.syncGroups || {};
+    offerShown = Boolean(res.offerVideo);
     for (const groupId of Object.values(syncGroups)) {
       const tabs = await chrome.tabs.query({ groupId }).catch(() => []);
       tabs.forEach((tab) => tabGroupSeen.set(tab.id, groupId));

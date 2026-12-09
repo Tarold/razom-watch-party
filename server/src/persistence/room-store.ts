@@ -29,6 +29,8 @@ export interface RoomStore {
   /** Adds a user to a room (moving them out of any previous room) with the given role. */
   addMember(roomId: string, userId: string, role: MemberRole): Promise<void>;
   removeMember(roomId: string, userId: string): Promise<void>;
+  /** Marks a member of the room as active now (users.last_active), so the room is not pruned. */
+  touchMember(roomId: string, userId: string): Promise<void>;
   transferOwnership(roomId: string, newOwnerId: string): Promise<void>;
   /** Deletes rooms with no creation or join activity since `cutoff`. Returns how many. */
   pruneIdleRooms(cutoff: Date): Promise<number>;

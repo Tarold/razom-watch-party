@@ -21,11 +21,21 @@ function makeRoom(overrides: Partial<Room> = {}): Room {
     name: '🍿🍿🍿',
     ownerId: 'owner',
     hosts: ['owner'],
-    settings: { democracy: true, startDelayMs: 1500 },
+    settings: {
+      democracy: true,
+      startDelayMs: 1500,
+      gracePeriodSec: 0,
+      pauseWhenMemberDrops: false,
+    },
     videoUrl: null,
     video: null,
     playerState: { playerStatus: 'INIT', second: 0, timestamp: 0 },
+    playback: { epoch: 'test', seq: 0 },
+    lastUpdates: new Map(),
+    waitedFor: new Map(),
     members: new Map(),
+    names: new Map(),
+    departed: new Set(),
     ...overrides,
   };
 }
@@ -48,7 +58,12 @@ describe('permissions', () => {
 
   it('restricts playback to hosts when democracy is off', () => {
     const room = makeRoom({
-      settings: { democracy: false, startDelayMs: 1500 },
+      settings: {
+        democracy: false,
+        startDelayMs: 1500,
+        gracePeriodSec: 0,
+        pauseWhenMemberDrops: false,
+      },
     });
     expect(canControlPlayback(room, 'guest')).toBe(false);
     expect(canControlPlayback(room, 'owner')).toBe(true);
@@ -68,13 +83,34 @@ describe('currentPlayerState before a scheduled start', () => {
     expect(currentPlayerState(state, 1000).second).toBe(30);
     expect(currentPlayerState(state, 3000).second).toBe(31);
   });
+
+  it('keeps the scheduled start time until it has come', () => {
+    const state = { playerStatus: 'PLAYING', second: 30, timestamp: 2000 };
+    expect(currentPlayerState(state, 1000)).toEqual(state);
+  });
 });
 
 describe('mergeSettings start delay', () => {
   it('keeps the delay unless patched', () => {
-    const base = { democracy: true, startDelayMs: 1500 };
+    const base = {
+      democracy: true,
+      startDelayMs: 1500,
+      gracePeriodSec: 0 as const,
+      pauseWhenMemberDrops: false,
+    };
     expect(mergeSettings(base, { democracy: false }).startDelayMs).toBe(1500);
     expect(mergeSettings(base, { startDelayMs: 0 }).startDelayMs).toBe(0);
+  });
+
+  it('keeps the grace period unless patched', () => {
+    const base = {
+      democracy: true,
+      startDelayMs: 1500,
+      gracePeriodSec: 30 as const,
+      pauseWhenMemberDrops: false,
+    };
+    expect(mergeSettings(base, { democracy: false }).gracePeriodSec).toBe(30);
+    expect(mergeSettings(base, { gracePeriodSec: 0 }).gracePeriodSec).toBe(0);
   });
 });
 
@@ -211,10 +247,20 @@ describe('mergeSettings', () => {
   it('only overrides provided keys', () => {
     expect(
       mergeSettings(
-        { democracy: true, startDelayMs: 1500 },
+        {
+          democracy: true,
+          startDelayMs: 1500,
+          gracePeriodSec: 0,
+          pauseWhenMemberDrops: false,
+        },
         { democracy: false },
       ),
-    ).toEqual({ democracy: false, startDelayMs: 1500 });
+    ).toEqual({
+      democracy: false,
+      startDelayMs: 1500,
+      gracePeriodSec: 0,
+      pauseWhenMemberDrops: false,
+    });
   });
 });
 
@@ -230,6 +276,19 @@ describe('transferOwnership', () => {
 
   it('returns undefined for an empty room', () => {
     expect(transferOwnership(makeRoom())).toBeUndefined();
+  });
+
+  it('prefers a connected member to one waiting out a grace period', () => {
+    const room = makeRoom();
+    const dropped = new FakeConnection();
+    dropped.isOpen = false;
+    room.members.set('dropped', dropped);
+    room.members.set('online', new FakeConnection());
+    expect(transferOwnership(room)).toBe('online');
+
+    const alone = makeRoom();
+    alone.members.set('dropped', dropped);
+    expect(transferOwnership(alone)).toBe('dropped');
   });
 });
 

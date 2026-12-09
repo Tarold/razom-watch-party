@@ -140,7 +140,17 @@
         letter-spacing: 3px;
         text-align: center;
       }
-      .code-input:focus {
+      .name-input {
+        width: 110px;
+        padding: 4px 6px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--panel2);
+        color: var(--text);
+        font: inherit;
+      }
+      .code-input:focus,
+      .name-input:focus {
         outline: 1px solid var(--accent);
       }
       .send {
@@ -200,6 +210,15 @@
         background: var(--accent);
         color: #fff;
       }
+      .seg-select {
+        padding: 2px 4px;
+        border: 0;
+        border-radius: 6px;
+        background: var(--panel2);
+        color: var(--text);
+        font: 11px inherit;
+        cursor: pointer;
+      }
       .prefs > summary {
         list-style: none;
       }
@@ -250,6 +269,12 @@
         <button id="btn-join-action" class="send" type="submit" data-i18n-title="join">➤</button>
       </form>
       <div id="join-result" class="note"></div>
+      <div id="rejoin" class="row hidden">
+        <span class="ic">↻</span>
+        <span id="rejoin-text" class="grow"></span>
+        <button id="btn-rejoin" class="send" data-i18n="rejoin"></button>
+      </div>
+      <div id="rejoin-reason" class="note hidden"></div>
     </div>
 
     <!-- In a room -->
@@ -293,6 +318,21 @@
             <button data-ms="3000">3</button>
           </span>
         </div>
+        <label class="row" data-i18n-title="gracePeriodHint">
+          <span class="ic">⏳</span>
+          <span class="grow" data-i18n="gracePeriod"></span>
+          <select id="sel-grace-period" class="seg-select">
+            <option value="0" data-i18n="gracePeriodOff"></option>
+            <option value="10">10</option>
+            <option value="30">30</option>
+            <option value="60">60</option>
+          </select>
+        </label>
+        <label class="row" data-i18n-title="pauseWhenMemberDropsHint">
+          <span class="ic">⏸</span>
+          <span class="grow" data-i18n="pauseWhenMemberDrops"></span>
+          <input type="checkbox" id="chk-pause-when-member-drops" class="switch" />
+        </label>
       </div>
       <button id="btn-unsync-video" class="row hidden">
         <span class="ic">⊘</span><span class="grow" data-i18n="unsync"></span>
@@ -307,11 +347,13 @@
       <label class="row"><span class="grow" data-i18n="prefOpenOnJoin"></span><input type="checkbox" id="pref-open-on-join" class="switch" /></label>
       <label class="row"><span class="grow" data-i18n="prefOpenOnChange"></span><input type="checkbox" id="pref-open-on-change" class="switch" /></label>
       <label class="row"><span class="grow" data-i18n="prefReplaceTab"></span><input type="checkbox" id="pref-replace-tab" class="switch" /></label>
+      <label class="row" data-i18n-title="prefDisplayNameHint"><span class="grow" data-i18n="prefDisplayName"></span><input id="pref-display-name" class="name-input" maxlength="32" autocomplete="off" /></label>
     </details>
     <button id="btn-leave" class="row last hidden">
       <span class="ic">⏻</span><span class="grow muted" data-i18n="leave"></span>
     </button>
 
+    <script src="lib/shared.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

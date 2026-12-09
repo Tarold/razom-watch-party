@@ -83,6 +83,12 @@ export class MemoryRoomStore implements RoomStore {
     return Promise.resolve();
   }
 
+  touchMember(roomId: string, userId: string): Promise<void> {
+    const user = this.users.get(userId);
+    if (user?.roomId === roomId) user.lastActive = this.now();
+    return Promise.resolve();
+  }
+
   transferOwnership(roomId: string, newOwnerId: string): Promise<void> {
     const room = this.rooms.get(roomId);
     if (room) room.ownerId = newOwnerId;

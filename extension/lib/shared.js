@@ -84,8 +84,407 @@
     return Boolean(democracy || (userId && (ownerId === userId || (hosts || []).includes(userId))));
   }
 
+  /**
+   * What the connection overlay over the synced video shows next: 'down' while the socket is
+   * lost (and until the room is joined again), 'back' once it is joined again after being
+   * down (content.js hides it after 2 s), 'failed' for FAILED_SHOWN_MS after reconnecting was
+   * given up (`failedAt`, Date.now() clock as `now`), else 'hidden'. A fresh join never shows
+   * anything.
+   */
+  function connectionOverlayState(prev, { inRoom, connected, reconnecting, failedAt, now }) {
+    // Reconnecting was given up (see joinErrorOutcome): shown for a while, even after the room
+    // is forgotten, with the reason instead of a countdown.
+    if (connectionFailedShown(failedAt, now)) return 'failed';
+    if (!inRoom) return 'hidden';
+    if (reconnecting) return 'down';
+    if (prev === 'down') return connected ? 'back' : 'down';
+    return prev === 'back' ? 'back' : 'hidden';
+  }
+
+  /** How long "Can't reconnect: <reason>" stays over the video. The popup keeps showing it. */
+  const FAILED_SHOWN_MS = 15000;
+
+  function connectionFailedShown(failedAt, now) {
+    return typeof failedAt === 'number' && now - failedAt < FAILED_SHOWN_MS;
+  }
+
+  /**
+   * What an `error` from the server means while our automatic rejoin (a resume) is pending.
+   * Keyed by every error code in server/src/protocol.ts (ERRORS plus 'invalidMessage');
+   * tests/extension/connection.test.cjs checks that the two lists match. Errors carry no
+   * request id, so a code that only answers some other message is ignored, never fatal.
+   * - 'fatal': retrying cannot help: stop reconnecting and tell the user why.
+   * - 'retry': a transient server failure: back off and try again, as after a lost socket.
+   * - 'ignore': about another message (a settings change, a malformed message), not the join.
+   */
+  const JOIN_ERROR_OUTCOMES = {
+    // The room is gone and the server will not recreate it: no restore sent, or its room token
+    // was missing or rejected. The same join gets the same answer every time.
+    roomNotFound: 'fatal',
+    // Our own messages on one socket disagree about who we are: a reconnect would repeat it.
+    identityMismatch: 'fatal',
+    // The server is out of room codes ("try again later"): only a create gets it, and a create
+    // is never retried automatically; the user retries by hand.
+    noFreeRoomIds: 'fatal',
+    // A database or server failure (e.g. Postgres briefly down): may well pass. Keep retrying.
+    internal: 'retry',
+    // Answer a settings change (owner only / not joined yet), e.g. from the popup between the
+    // socket opening and `joined`: the join itself is unaffected.
+    notOwner: 'ignore',
+    notInRoom: 'ignore',
+    // A message the server could not parse (any message, e.g. from an older/newer client).
+    invalidMessage: 'ignore',
+  };
+
+  /** The codes after which reconnecting stops (see JOIN_ERROR_OUTCOMES). */
+  const NON_RETRYABLE_ERRORS = Object.keys(JOIN_ERROR_OUTCOMES).filter(
+    (code) => JOIN_ERROR_OUTCOMES[code] === 'fatal',
+  );
+
+  /** 'fatal' | 'retry' | 'ignore' for an error `code` during a rejoin; unknown codes: 'ignore'. */
+  function joinErrorOutcome(code) {
+    return typeof code === 'string' && Object.prototype.hasOwnProperty.call(JOIN_ERROR_OUTCOMES, code)
+      ? JOIN_ERROR_OUTCOMES[code]
+      : 'ignore';
+  }
+
+  /** Server errors as locale keys: by code first (newer servers), then by the English text. */
+  const ERROR_TEXT_KEYS = {
+    roomNotFound: 'errRoomNotFound',
+    notOwner: 'errNotOwner',
+    noFreeRoomIds: 'errNoFreeRoomIds',
+    internal: 'errInternal',
+    notInRoom: 'errNotInRoom',
+    identityMismatch: 'errIdentityMismatch',
+  };
+  const ERROR_MESSAGE_KEYS = {
+    'Room not found': 'errRoomNotFound',
+    'Only room owner can change settings': 'errNotOwner',
+    'No free room codes, try again later': 'errNoFreeRoomIds',
+    'Internal server error': 'errInternal',
+    'Not in this room': 'errNotInRoom',
+    'User id cannot change on this connection': 'errIdentityMismatch',
+  };
+
+  /** The locale key for a server error `{ code, message }`, or null (show its message as is). */
+  function errorTextKey(err) {
+    if (!err) return null;
+    const own = (map, key) =>
+      typeof key === 'string' && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+    return own(ERROR_TEXT_KEYS, err.code) || own(ERROR_MESSAGE_KEYS, err.message);
+  }
+
+  /** A server error in the user's language. */
+  function errorText(err) {
+    const key = errorTextKey(err);
+    return key ? t(key) : (err && err.message) || '';
+  }
+
+  /** Whole seconds until `at` (ms, same clock as `now`), never negative; null if unknown. */
+  function secondsUntil(at, now) {
+    if (typeof at !== 'number' || !Number.isFinite(at)) return null;
+    return Math.max(0, Math.ceil((at - now) / 1000));
+  }
+
+  /**
+   * The jump made to rejoin the room after a reconnect, as a signed whole number of seconds
+   * ("−14": we jumped back, "+3": forward), or null if `diffS` (room − local, seconds) is
+   * within `thresholdS` and nothing was jumped.
+   */
+  function resyncJumpLabel(diffS, thresholdS) {
+    if (!Number.isFinite(diffS) || Math.abs(diffS) <= thresholdS) return null;
+    const seconds = Math.round(Math.abs(diffS));
+    return (diffS < 0 ? '\u2212' : '+') + seconds;
+  }
+
+  /**
+   * Who the room waits for (the server's `waiting` users), as one line of names for
+   * "Waiting for …": us left out, unnamed members as `someone` (once), duplicates once.
+   * Null when there is nobody to wait for.
+   */
+  function waitingNames(users, myUserId, someone) {
+    if (!Array.isArray(users)) return null;
+    const names = [];
+    for (const u of users) {
+      if (!u || u.userId === myUserId) continue;
+      const name = (typeof u.displayName === 'string' && u.displayName.trim()) || someone;
+      if (!names.includes(name)) names.push(name);
+    }
+    return names.length ? names.join(', ') : null;
+  }
+
+  /**
+   * The notice over the synced video: whom the room waits for (`waiting`, the server's
+   * dropped or buffering members) and who is buffering (`buffering`), us left out. A member
+   * who is buffering is named only as such. `someone`: { waiting, buffering } for unnamed
+   * members. Returns { waiting, buffering, bufferingMany } (names or null), or null if empty.
+   */
+  function memberNotice(waiting, buffering, myUserId, someone) {
+    const bufferingIds = new Set(Array.isArray(buffering) ? buffering.map((u) => u && u.userId) : []);
+    const stillAway = Array.isArray(waiting) ? waiting.filter((u) => u && !bufferingIds.has(u.userId)) : [];
+    const waitingLine = waitingNames(stillAway, myUserId, someone.waiting);
+    const bufferingLine = waitingNames(buffering, myUserId, someone.buffering);
+    if (!waitingLine && !bufferingLine) return null;
+    return {
+      waiting: waitingLine,
+      buffering: bufferingLine,
+      bufferingMany: Boolean(bufferingLine) && bufferingLine.includes(', '),
+    };
+  }
+
+  /** A stall shorter than this is a hiccup: only longer buffering is told to the room. */
+  const BUFFERING_REPORT_DELAY_MS = 1500;
+
+  /**
+   * Debounces a video's stalls: report(true) once it stalled for `delayMs` without recovering,
+   * report(false) when it recovers after that. `stillStalled()` is asked when the delay ends; if
+   * it says no (the room paused, the video changed), nothing is reported. A stall while one is
+   * pending or reported changes nothing. `setTimer` / `clearTimer`: the timer functions (tests).
+   */
+  function createBufferingReporter({
+    report,
+    stillStalled = () => true,
+    delayMs = BUFFERING_REPORT_DELAY_MS,
+    setTimer = (fn, ms) => setTimeout(fn, ms),
+    clearTimer = (id) => clearTimeout(id),
+  }) {
+    let timer = null;
+    let reported = false;
+    return {
+      /** The video stalls (a `waiting` event that counts). */
+      stalled() {
+        if (reported || timer !== null) return;
+        timer = setTimer(() => {
+          timer = null;
+          if (!stillStalled()) return;
+          reported = true;
+          report(true);
+        }, delayMs);
+      },
+      /** The video plays again, or stopped counting (detached, released, out of the room). */
+      recovered() {
+        if (timer !== null) clearTimer(timer);
+        timer = null;
+        if (!reported) return;
+        reported = false;
+        report(false);
+      },
+      get reported() {
+        return reported;
+      },
+      get pending() {
+        return timer !== null;
+      },
+    };
+  }
+
+  /** After a service-worker restart, rejoin the old room only if we were in it this recently... */
+  const RESUME_WINDOW_MS = 10 * 60 * 1000;
+  /** ...or this recently while the synced tab is still open in our tab group (sleep, a long break). */
+  const RESUME_WINDOW_TAB_MS = 12 * 60 * 60 * 1000;
+
+  /**
+   * Whether a restarted service worker rejoins its old room on its own: `elapsedMs` since we
+   * last heard from the server; the long window only while the synced tab still exists and is
+   * still in our tab group (the user plainly still watches with the room).
+   */
+  function shouldResume({ elapsedMs, tabExists, inOurGroup }) {
+    const windowMs = tabExists && inOurGroup ? RESUME_WINDOW_TAB_MS : RESUME_WINDOW_MS;
+    return elapsedMs < windowMs;
+  }
+
+  // --- Actions taken while offline (sw/socket.js, sw/messages.js) ---
+
+  /** Positions this close (seconds) count as the same: echo, rounding and clock error. */
+  const OFFLINE_UNCHANGED_TOLERANCE_S = 2;
+  /**
+   * A play/pause/seek queued longer ago than this is dropped on reconnect (the room state wins,
+   * as if nothing were queued): a laptop that slept that long did not keep playing the video.
+   */
+  const OFFLINE_ACTION_MAX_AGE_MS = 10 * 60 * 1000;
+
+  function playing(state) {
+    return Boolean(state) && state.playerStatus === 'PLAYING';
+  }
+
+  /**
+   * Whether the room's state `next` ({ state, videoUrl, video, version }, timestamps on the
+   * server clock) is still the state `base` we last saw before the connection dropped (same
+   * shape). `version` is the server's playback version ({ epoch, seq }, see
+   * server/src/protocol.ts playbackVersionSchema): it counts the members' play/pause/seek/
+   * speed/video changes, not the server's own pause and resume for a wait, so:
+   * - same epoch: unchanged iff the same seq (a server wait in between is no change);
+   * - another epoch (the server restarted and the room was recreated or reloaded): unchanged
+   *   only if no member changed it since (seq 0) and its state is ours (strict check below);
+   * - the room has a version but our base has none: a change of ours the server has not
+   *   confirmed (video-update-ack) yet; it may never have arrived, so we cannot know: changed;
+   * - no version on either side (an older server): the strict check,
+   *   the same video, speed and status, and a position within `toleranceS` of ours (a playing
+   *   room's extrapolated to `next`'s timestamp).
+   * Always a change: another video. No base or no state: false (the room wins).
+   */
+  function roomUnchangedSince(base, next, toleranceS = OFFLINE_UNCHANGED_TOLERANCE_S) {
+    if (!base || !next || !base.state || !next.state) return false;
+    const sameRoomVideo =
+      base.video && next.video
+        ? sameVideo(base.video, next.video)
+        : (base.videoUrl || null) === (next.videoUrl || null);
+    if (!sameRoomVideo) return false;
+    const bv = validVersion(base.version);
+    const nv = validVersion(next.version);
+    if (bv && nv && bv.epoch === nv.epoch) return bv.seq === nv.seq;
+    if (bv && nv && nv.seq !== 0) return false;
+    if (nv && !bv) return false;
+    const b = base.state;
+    const n = next.state;
+    const rate = b.rate || 1;
+    if (Math.abs(rate - (n.rate || 1)) >= 0.01) return false;
+    if (playing(b) !== playing(n)) return false;
+    if (!playing(b)) return Math.abs(n.second - b.second) <= toleranceS;
+    const expected = b.second + (Math.max(0, n.timestamp - b.timestamp) / 1000) * rate;
+    return Math.abs(n.second - expected) <= toleranceS;
+  }
+
+  function validVersion(version) {
+    return version &&
+      typeof version.epoch === 'string' &&
+      Number.isInteger(version.seq) &&
+      version.seq >= 0
+      ? version
+      : null;
+  }
+
+  /**
+   * The player state to send for a queued offline action `{ state, queuedAt, serverAt }`
+   * (`queuedAt`: Date.now() when queued, `serverAt`: the server clock then) as of `nowLocal` /
+   * `nowServer`: a play has moved on by the local time since then (after its start delay, if
+   * any); a start still ahead stays ahead. Null if too old (OFFLINE_ACTION_MAX_AGE_MS) or invalid.
+   */
+  function offlineActionState(action, nowLocal, nowServer) {
+    if (!action || !action.state || typeof action.queuedAt !== 'number') return null;
+    const age = nowLocal - action.queuedAt;
+    if (!(age >= 0) || age > OFFLINE_ACTION_MAX_AGE_MS) return null;
+    const s = action.state;
+    if (typeof s.second !== 'number') return null;
+    if (!playing(s)) return { ...s, timestamp: nowServer };
+    const delayMs =
+      typeof action.serverAt === 'number' && typeof s.timestamp === 'number'
+        ? Math.max(0, s.timestamp - action.serverAt)
+        : 0;
+    if (age < delayMs) return { ...s, timestamp: nowServer + (delayMs - age) };
+    return { ...s, second: s.second + ((age - delayMs) / 1000) * (s.rate || 1), timestamp: nowServer };
+  }
+
+  /**
+   * What to do with a queued offline action at the first room state after a reconnect.
+   * Returns { send, movedOn }:
+   * - send: the player state to send to the room (the room did not change while we were away,
+   *   and we may control playback), else null;
+   * - movedOn: the room changed meanwhile: its state wins, our action is dropped and the user
+   *   is told "The room moved on to …" (instead of the "Synced (±N s)" toast).
+   * Nothing (or nothing still valid) queued, or we may not control playback: neither; the
+   * room state is applied as after any reconnect.
+   */
+  function reconcileOfflineAction({
+    action,
+    base,
+    next,
+    canControl,
+    nowLocal,
+    nowServer,
+    serverChecks = false,
+  }) {
+    const state = offlineActionState(action, nowLocal, nowServer);
+    if (!state || !canControl) return { send: null, movedOn: false };
+    if (roomUnchangedSince(base, next)) return { send: state, movedOn: false };
+    // The server can tell what we cannot: whether the changes since our base were someone
+    // else's or only ours (one it applied but never confirmed). With the same room instance
+    // and video, send it as `ifUnchanged` and let the server decide.
+    if (serverChecks && sameRoomInstance(base, next)) return { send: state, movedOn: false };
+    return { send: null, movedOn: true };
+  }
+
+  /** Both states are of the same room instance (version epoch) and the same video. */
+  function sameRoomInstance(base, next) {
+    if (!base || !next) return false;
+    const bv = validVersion(base.version);
+    const nv = validVersion(next.version);
+    if (!bv || !nv || bv.epoch !== nv.epoch) return false;
+    return base.video && next.video
+      ? sameVideo(base.video, next.video)
+      : (base.videoUrl || null) === (next.videoUrl || null);
+  }
+
+  /**
+   * Tracks our video-updates until their acks (the server echoes each one's `updateId`).
+   * `sent()` numbers a new one; if its ack has not come within `timeoutMs`, `onMissing(id)`
+   * runs once and the update is written off. `acked(id)`: 'inTime', 'late' (written off
+   * before), or 'unknown'. Matching by number, a late ack never stands in for another one.
+   */
+  function createAckTracker({
+    timeoutMs,
+    onMissing,
+    setTimer = setTimeout,
+    clearTimer = clearTimeout,
+  }) {
+    let lastId = 0;
+    const pending = new Map();
+    const writtenOff = new Set();
+    return {
+      sent() {
+        const id = ++lastId;
+        pending.set(
+          id,
+          setTimer(() => {
+            pending.delete(id);
+            writtenOff.add(id);
+            onMissing(id);
+          }, timeoutMs),
+        );
+        return id;
+      },
+      acked(id) {
+        if (pending.has(id)) {
+          clearTimer(pending.get(id));
+          pending.delete(id);
+          return 'inTime';
+        }
+        if (writtenOff.delete(id)) return 'late';
+        return 'unknown';
+      },
+      /** A new socket: nothing sent on the old one will be acked. */
+      reset() {
+        for (const timer of pending.values()) clearTimer(timer);
+        pending.clear();
+        writtenOff.clear();
+      },
+      get pendingCount() {
+        return pending.size;
+      },
+    };
+  }
+
+  /** A video position as h:mm:ss, or m:ss under an hour (whole seconds, rounded down). */
+  function formatPosition(seconds) {
+    const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = String(total % 60).padStart(2, '0');
+    return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+  }
+
   const shared = {
+    OFFLINE_UNCHANGED_TOLERANCE_S,
+    OFFLINE_ACTION_MAX_AGE_MS,
+    roomUnchangedSince,
+    offlineActionState,
+    reconcileOfflineAction,
+    createAckTracker,
+    formatPosition,
     MIN_EPISODE_S,
+    RESUME_WINDOW_MS,
+    RESUME_WINDOW_TAB_MS,
+    shouldResume,
     VOLATILE_PARAMS,
     t,
     pageKey,
@@ -94,6 +493,19 @@
     mediaUrlKey,
     sameVideo,
     canControlPlayback,
+    connectionOverlayState,
+    FAILED_SHOWN_MS,
+    JOIN_ERROR_OUTCOMES,
+    NON_RETRYABLE_ERRORS,
+    joinErrorOutcome,
+    errorTextKey,
+    errorText,
+    secondsUntil,
+    resyncJumpLabel,
+    waitingNames,
+    memberNotice,
+    BUFFERING_REPORT_DELAY_MS,
+    createBufferingReporter,
   };
   root.RazomShared = shared;
   if (typeof module !== 'undefined' && module.exports) module.exports = shared;

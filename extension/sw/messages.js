@@ -15,24 +15,12 @@ async function onRuntimeMessage(req, sender) {
 
   if (req.action === 'leave-room') {
     const res = await chrome.storage.local.get('syncedTabId');
-    connectGeneration++; // abandon any connect or reconnect in flight
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-    dropSocket();
-    stopKeepAlive();
-    setRoomState(null);
-    resetVideoState();
-    ungroupAll();
-    detachVideo(res.syncedTabId);
-    chrome.storage.local.set({
-      roomId: null,
-      roomToken: null,
-      ownerId: null,
-      hosts: null,
-      connected: false,
-      reconnecting: false,
-    });
+    endRoom(res.syncedTabId);
+    chrome.storage.local.set({ lastRoom: null, connectionFailed: null });
   }
+  if (req.action === 'rejoin-last-room') rejoinLastRoom();
+  // A content script saw its window go online: the worker's own event may not have fired.
+  if (req.action === 'network-online') reconnectNow();
   if (req.action === 'request-server-state') {
     requestServerState();
   }
@@ -79,23 +67,54 @@ async function onRuntimeMessage(req, sender) {
   if (req.action === 'banner-choice') {
     if (req.choice === 'here') openRoomVideo(roomVideo, true);
     if (req.choice === 'new') openRoomVideo(roomVideo, false);
+    if (req.choice === 'resync') resyncWithRoom();
   }
 
   if (req.action === 'open-room-video') {
     getPrefs().then((prefs) => openRoomVideo(roomVideo, prefs.replaceTab));
   }
 
+  // Our synced video buffered for over 1.5 s (true), or plays again (false).
+  if (req.action === 'buffering') {
+    const fromSynced = syncFrame && sender.tab && sender.tab.id === syncFrame.tabId;
+    // A start is only news from the synced video; an end is always passed on (the server
+    // ignores one it has no start for).
+    if (req.buffering && (!fromSynced || suspended)) return;
+    const res = await chrome.storage.local.get('roomId');
+    if (res.roomId && socketOpen()) {
+      sendRoom('buffering', { buffering: Boolean(req.buffering) });
+    }
+  }
+
   // Our player played / paused / seeked.
   if (req.action === 'update-status') {
     if (suspended) return;
+    // Joining another room (or this one afresh): our player's action is about the old room's
+    // video; it is never sent, and never queued (only a rejoin decides a queued one). Checked
+    // before any await: the join may complete meanwhile.
+    if (joinPending && freshJoinPending) return;
     const res = await chrome.storage.local.get('roomId');
-    if (res.roomId && socketOpen()) {
-      setRoomState({
-        state: req.status,
-        videoUrl: roomState ? roomState.videoUrl : null,
-      });
-      if (localVideo) setRoomVideo(localVideo);
-      sendRoom('video-update', { playerState: req.status });
+    if (!res.roomId) return;
+    // The room cannot hear us (socket down, or not re-joined and resynced yet): keep the last
+    // action for the rejoin, which sends it only if the room did not move on meanwhile.
+    if (joinPending && freshJoinPending) return;
+    // The room version our player had applied when it acted, if it is of the room instance we
+    // know (after a restart or a switch the player may still hold an older one's).
+    const known = (roomState && roomState.version) || seenVersion;
+    const playerBase = req.baseVersion || null;
+    const baseVersion =
+      playerBase && (!known || known.epoch === playerBase.epoch) ? playerBase : null;
+    if (!socketOpen() || joinPending || resyncPending) {
+      queueOfflineAction(req.status, baseVersion);
+      return;
+    }
+    if (localVideo) setRoomVideo(localVideo);
+    const payload = { playerState: req.status };
+    if (baseVersion) payload.baseVersion = baseVersion;
+    if (await sendRoom('video-update', payload)) {
+      setOwnRoomState(req.status, roomState ? roomState.videoUrl : null);
+    } else {
+      queueOfflineAction(req.status, baseVersion); // the socket closed meanwhile
     }
   }
 }

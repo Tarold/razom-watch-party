@@ -64,3 +64,105 @@ test('canControlPlayback: democracy, owner or host', () => {
   assert.equal(shared.canControlPlayback({ settings: off, ownerId: 'o', hosts: ['h'], userId: 'u' }), false);
   assert.equal(shared.canControlPlayback({ settings: off, ownerId: 'o', hosts: [], userId: null }), false);
 });
+
+test('resyncJumpLabel: signed whole seconds past the threshold, else null', () => {
+  assert.equal(shared.resyncJumpLabel(-14.4, 1), '−14');
+  assert.equal(shared.resyncJumpLabel(13.6, 1), '+14');
+  assert.equal(shared.resyncJumpLabel(1.2, 1), '+1');
+  assert.equal(shared.resyncJumpLabel(-1.6, 1), '−2');
+  assert.equal(shared.resyncJumpLabel(1, 1), null);
+  assert.equal(shared.resyncJumpLabel(-0.4, 1), null);
+  assert.equal(shared.resyncJumpLabel(0, 1), null);
+  assert.equal(shared.resyncJumpLabel(NaN, 1), null);
+});
+
+test('waitingNames lists the awaited members except us', () => {
+  const someone = 'someone';
+  assert.equal(shared.waitingNames([{ userId: 'b', displayName: 'Olya' }], 'a', someone), 'Olya');
+  assert.equal(
+    shared.waitingNames(
+      [
+        { userId: 'b', displayName: 'Olya' },
+        { userId: 'c', displayName: null },
+        { userId: 'd', displayName: '  ' },
+        { userId: 'a', displayName: 'Me' },
+      ],
+      'a',
+      someone,
+    ),
+    'Olya, someone',
+  );
+  assert.equal(shared.waitingNames([{ userId: 'a', displayName: 'Me' }], 'a', someone), null);
+  assert.equal(shared.waitingNames([], 'a', someone), null);
+  assert.equal(shared.waitingNames(undefined, 'a', someone), null);
+});
+
+test('memberNotice names the buffering members apart from those the room waits for', () => {
+  const someone = { waiting: 'someone', buffering: 'Someone' };
+  const olya = { userId: 'b', displayName: 'Olya' };
+  const petro = { userId: 'c', displayName: 'Petro' };
+  assert.equal(shared.memberNotice(null, null, 'a', someone), null);
+  assert.deepEqual(shared.memberNotice(null, [olya], 'a', someone), {
+    waiting: null,
+    buffering: 'Olya',
+    bufferingMany: false,
+  });
+  // Olya holds the wait by buffering: named once, as buffering.
+  assert.deepEqual(shared.memberNotice([olya, petro], [olya, { userId: 'd' }], 'a', someone), {
+    waiting: 'Petro',
+    buffering: 'Olya, Someone',
+    bufferingMany: true,
+  });
+  assert.equal(shared.memberNotice([], [{ userId: 'a', displayName: 'Me' }], 'a', someone), null);
+});
+
+test('createBufferingReporter reports only stalls longer than the delay, and their end', () => {
+  assert.equal(shared.BUFFERING_REPORT_DELAY_MS, 1500);
+  const timers = [];
+  const reports = [];
+  let stalled = true;
+  const reporter = shared.createBufferingReporter({
+    report: (value) => reports.push(value),
+    stillStalled: () => stalled,
+    setTimer: (fn, ms) => timers.push({ fn, ms, cleared: false }) - 1,
+    clearTimer: (id) => {
+      timers[id].cleared = true;
+    },
+  });
+  const fire = () => {
+    const pending = timers.filter((x) => !x.cleared && !x.fired);
+    for (const x of pending) {
+      x.fired = true;
+      x.fn();
+    }
+  };
+
+  // A hiccup: recovered before the delay, nothing reported.
+  reporter.stalled();
+  assert.equal(timers[0].ms, 1500);
+  assert.equal(reporter.pending, true);
+  reporter.recovered();
+  assert.equal(timers[0].cleared, true);
+  fire();
+  assert.deepEqual(reports, []);
+
+  // A real stall: one report, however many waiting events; then its end once.
+  reporter.stalled();
+  reporter.stalled();
+  assert.equal(timers.length, 2);
+  fire();
+  reporter.stalled();
+  assert.equal(timers.length, 2);
+  assert.equal(reporter.reported, true);
+  reporter.recovered();
+  reporter.recovered();
+  assert.deepEqual(reports, [true, false]);
+
+  // No longer stalled when the delay ends (the room paused meanwhile): nothing to report.
+  stalled = false;
+  reporter.stalled();
+  fire();
+  reporter.recovered();
+  assert.deepEqual(reports, [true, false]);
+  assert.equal(reporter.reported, false);
+});
