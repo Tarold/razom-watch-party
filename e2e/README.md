@@ -60,7 +60,7 @@ Options: `benchTest(name, fn, { timeout, serverEnv: {...}, todo: 'why', skip, on
 
 ### API (lib/bench.mjs)
 
-**bench**: `user(name, { locale, autoplay, extraArgs })`, `server` (`url`, `stop({ kill })`,
+**bench**: `user(name, { locale, autoplay, bfcache, extraArgs })`, `server` (`url`, `stop({ kill })`,
 `start()`, `restart({ downMs, kill })`, `logs(filter)`), `note(text)` (marker in timeline.log),
 `snapshot(prefix)`, `artifacts` (folder path), `sitePort`.
 
@@ -92,6 +92,11 @@ tolerance })`.
 
 Every `/media/*.webm` is the same 120 s clip (VP8 + Opus, a keyframe per second). Add pages to
 `e2e/site/` for new player shapes.
+
+Back / Forward: Playwright launches Chromium without the back/forward cache, so `page.goBack()`
+loads the page again. `user(name, { bfcache: true })` keeps the cache, as Chrome has it; a page
+restored from it fires no `load`, so use `page.goBack({ waitUntil: 'commit' })`
+(`scenarios/70-history.test.mjs`).
 
 ### Timing rules
 
