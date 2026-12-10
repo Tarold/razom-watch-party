@@ -345,6 +345,25 @@ describe('WebSocket server', () => {
     expect(resumed.state.timestamp - resumed.serverTime).toBe(1500);
   });
 
+  it('passes a point on the video to the other members', async () => {
+    const alice = await client('user_1');
+    const { roomId } = await createRoom(alice);
+    await alice.next('room-meta-update');
+    const bob = await client('user_2');
+    bob.send({ action: 'join-room', roomId, displayName: 'Olya' });
+    expect(await bob.next('joined')).toMatchObject({ points: true });
+    await alice.next('room-meta-update');
+
+    bob.send({ action: 'point', roomId, payload: { x: 0.2, y: 0.9 } });
+    expect(await alice.next('member-point')).toEqual({
+      action: 'member-point',
+      userId: 'user_2',
+      displayName: 'Olya',
+      x: 0.2,
+      y: 0.9,
+    });
+  });
+
   it('tells the others who is buffering and waits for them until they recover', async () => {
     const alice = await client('user_1');
     const { roomId } = await createRoom(alice);

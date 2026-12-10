@@ -198,6 +198,20 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
     roomId: roomIdSchema,
     payload: z.object({ buffering: z.boolean() }),
   }),
+  /**
+   * A ping on the video ("look here"): a point on the video picture itself, as a fraction of
+   * its width (`x`) and height (`y`) from the top left, so it lands on the same spot of the
+   * picture for everyone whatever the size of their player (fullscreen, letterboxing).
+   */
+  z.object({
+    ...base,
+    action: z.literal('point'),
+    roomId: roomIdSchema,
+    payload: z.object({
+      x: z.number().min(0).max(1),
+      y: z.number().min(0).max(1),
+    }),
+  }),
   z.object({
     ...base,
     action: z.literal('update-settings'),
@@ -250,6 +264,8 @@ export type ServerMessage =
        * `ifUnchanged` (see video-update-ack). Older servers leave it out.
        */
       acksUpdates: true;
+      /** This server passes `point` on as member-point. Older servers leave it out. */
+      points?: true;
     }
   | {
       action: 'sync-video';
@@ -314,6 +330,14 @@ export type ServerMessage =
       userId: string;
       displayName: string | null;
       buffering: boolean;
+    }
+  /** Another member pinged a point on the video (see the `point` client message). */
+  | {
+      action: 'member-point';
+      userId: string;
+      displayName: string | null;
+      x: number;
+      y: number;
     }
   /**
    * The dropped (or buffering) members the room is waiting for (pauseWhenMemberDrops), sent whenever that

@@ -603,7 +603,96 @@
     return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
   }
 
+  // --- Pings on the video ---
+
+  /** How long a ping stays on the video. */
+  const PING_SHOWN_MS = 1500;
+  /** Our own pings closer together than this are not sent (the server drops them too). */
+  const PING_MIN_INTERVAL_MS = 300;
+  /** Which mouse button pings (personal setting `prefs.pingButton`). */
+  const PING_BUTTONS = ['right', 'middle', 'off'];
+  const DEFAULT_PING_BUTTON = 'right';
+
+  function pingButtonPref(prefs) {
+    const value = prefs && prefs.pingButton;
+    return PING_BUTTONS.includes(value) ? value : DEFAULT_PING_BUTTON;
+  }
+
+  /** One `object-position` value ('50%', '12px', 'left'...) as px within `free` px of slack. */
+  function positionOffset(token, free) {
+    const keywords = { left: 0, top: 0, center: 0.5, right: 1, bottom: 1 };
+    if (token in keywords) return free * keywords[token];
+    const n = parseFloat(token);
+    if (!Number.isFinite(n)) return free / 2;
+    return /%$/.test(token) ? (free * n) / 100 : n;
+  }
+
+  /**
+   * Where the picture itself is drawn inside a <video> element's box (client px): the box minus
+   * letterboxing, after `object-fit` / `object-position`. Pings are placed relative to this, so
+   * a point lands on the same spot of the picture whatever size or shape everyone's player is.
+   * Unknown picture size (no metadata yet): the whole box.
+   */
+  function videoPictureRect(box, videoWidth, videoHeight, fit = 'contain', position = '50% 50%') {
+    if (!(videoWidth > 0 && videoHeight > 0) || !(box.width > 0 && box.height > 0)) {
+      return { left: box.left, top: box.top, width: box.width, height: box.height };
+    }
+    let sx = box.width / videoWidth;
+    let sy = box.height / videoHeight;
+    if (fit === 'fill') {
+      // stretched: both scales as they are
+    } else if (fit === 'cover') {
+      sx = sy = Math.max(sx, sy);
+    } else if (fit === 'none') {
+      sx = sy = 1;
+    } else if (fit === 'scale-down') {
+      sx = sy = Math.min(1, sx, sy);
+    } else {
+      sx = sy = Math.min(sx, sy); // contain, the default
+    }
+    const width = videoWidth * sx;
+    const height = videoHeight * sy;
+    const [px = '50%', py = '50%'] = String(position || '').trim().split(/\s+/);
+    return {
+      left: box.left + positionOffset(px, box.width - width),
+      top: box.top + positionOffset(py, box.height - height),
+      width,
+      height,
+    };
+  }
+
+  /** A client point as fractions { x, y } of `rect` (the picture), or null if outside it. */
+  function pointOnPicture(rect, clientX, clientY) {
+    if (!(rect.width > 0 && rect.height > 0)) return null;
+    const x = (clientX - rect.left) / rect.width;
+    const y = (clientY - rect.top) / rect.height;
+    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return null;
+    return { x, y };
+  }
+
+  /** Fractions of the picture back to a client point. */
+  function pictureToClient(rect, x, y) {
+    return { left: rect.left + x * rect.width, top: rect.top + y * rect.height };
+  }
+
+  /** A steady colour per member (same user, same colour for everyone). */
+  const PING_COLOURS = ['#ff5d6c', '#3ddc84', '#4cc9f0', '#ffb703', '#c77dff', '#ff8fab', '#90e0ef'];
+  function pingColour(userId) {
+    let h = 0;
+    for (const ch of String(userId || '')) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+    return PING_COLOURS[h % PING_COLOURS.length];
+  }
+
   const shared = {
+    PING_SHOWN_MS,
+    PING_MIN_INTERVAL_MS,
+    PING_BUTTONS,
+    DEFAULT_PING_BUTTON,
+    pingButtonPref,
+    videoPictureRect,
+    pointOnPicture,
+    pictureToClient,
+    pingColour,
     OFFLINE_UNCHANGED_TOLERANCE_S,
     OFFLINE_ACTION_MAX_AGE_MS,
     roomUnchangedSince,

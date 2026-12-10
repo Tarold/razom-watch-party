@@ -155,6 +155,26 @@ describe('parseClientMessage', () => {
     expect(parseClientMessage(msg({ buffering: true }, null)).ok).toBe(false);
   });
 
+  it('accepts a point only as fractions of the picture, in a room', () => {
+    const msg = (payload: unknown, roomId: unknown = '123') =>
+      JSON.stringify({ action: 'point', userId: 'u', roomId, payload });
+    for (const [x, y] of [
+      [0, 0],
+      [1, 1],
+      [0.25, 0.75],
+    ])
+      expect(parseClientMessage(msg({ x, y })).ok).toBe(true);
+    for (const bad of [
+      { x: -0.1, y: 0.5 },
+      { x: 0.5, y: 1.2 },
+      { x: '0.5', y: 0.5 },
+      { x: 0.5 },
+      undefined,
+    ])
+      expect(parseClientMessage(msg(bad)).ok).toBe(false);
+    expect(parseClientMessage(msg({ x: 0.5, y: 0.5 }, null)).ok).toBe(false);
+  });
+
   it('accepts only the offered grace periods', () => {
     const msg = (gracePeriodSec: unknown) =>
       JSON.stringify({

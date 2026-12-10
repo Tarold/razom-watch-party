@@ -411,7 +411,148 @@
     placeAckWarning();
   }
 
+  // --- Pings: someone's cursor with radar rings at a spot of the picture, for 1.5 s ---
+
+  /** Where `video`'s picture is drawn (client px), letterboxing left out. */
+  function pictureRect(video) {
+    const style = getComputedStyle(video);
+    return RazomShared.videoPictureRect(
+      video.getBoundingClientRect(),
+      video.videoWidth,
+      video.videoHeight,
+      style.objectFit,
+      style.objectPosition,
+    );
+  }
+
+  const MAX_PINGS = 8;
+  const pings = new Set();
+
+  /**
+   * A ping at fractions `x`, `y` of `video`'s picture: a cursor in `colour` with radar rings and,
+   * if given, `name` beside it. Follows the video (also into and out of fullscreen) and goes
+   * away after RazomShared.PING_SHOWN_MS.
+   */
+  function showPing(video, x, y, { name = null, colour = UI.accent } = {}) {
+    const shownMs = RazomShared.PING_SHOWN_MS;
+    if (pings.size >= MAX_PINGS) dropPing([...pings][0]);
+    const el = document.createElement('div');
+    el.className = 'razom-ping';
+    el.style.cssText = `
+    position: fixed; z-index: 2147483647; pointer-events: none; width: 0; height: 0;`;
+    for (let i = 0; i < 3; i++) {
+      const ring = document.createElement('div');
+      ring.style.cssText = `
+      position: absolute; left: -36px; top: -36px; width: 72px; height: 72px; box-sizing: border-box;
+      border-radius: 50%; border: 2px solid ${colour}; opacity: 0;
+      box-shadow: 0 0 10px ${colour};`;
+      el.appendChild(ring);
+      ring.animate(
+        [
+          { transform: 'scale(.12)', opacity: 0.95 },
+          { transform: 'scale(1)', opacity: 0 },
+        ],
+        { duration: 900, delay: i * 280, easing: 'cubic-bezier(.2,.6,.35,1)', fill: 'both' },
+      );
+    }
+    const dot = document.createElement('div');
+    dot.style.cssText = `
+    position: absolute; left: -4px; top: -4px; width: 8px; height: 8px; border-radius: 50%;
+    background: ${colour}; box-shadow: 0 0 8px ${colour};`;
+    el.appendChild(dot);
+    // The cursor, its tip on the point. Built node by node: pages like YouTube forbid innerHTML.
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('width', '22');
+    svg.setAttribute('height', '22');
+    svg.setAttribute('viewBox', '0 0 22 22');
+    svg.style.cssText = 'position:absolute;left:0;top:0;overflow:visible;filter:drop-shadow(0 2px 3px rgba(0,0,0,.55))';
+    const arrow = document.createElementNS(NS, 'path');
+    arrow.setAttribute('d', 'M1 1 L1 17 L5.5 12.8 L8.6 20 L11.6 18.7 L8.6 11.6 L14.5 11.6 Z');
+    arrow.setAttribute('fill', colour);
+    arrow.setAttribute('stroke', '#fff');
+    arrow.setAttribute('stroke-width', '1.4');
+    arrow.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(arrow);
+    el.appendChild(svg);
+    svg.animate([{ transform: 'scale(.4)' }, { transform: 'scale(1.15)' }, { transform: 'scale(1)' }], {
+      duration: 260,
+      easing: 'ease-out',
+    });
+    if (name) {
+      const label = document.createElement('div');
+      label.className = 'razom-ping-name';
+      label.textContent = name;
+      label.style.cssText = `
+      position: absolute; left: 16px; top: 20px; padding: 2px 8px; border-radius: 9px;
+      background: ${colour}; color: #111114; font: 700 12px Inter, "Segoe UI", Roboto, sans-serif;
+      white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+      box-shadow: 0 2px 8px rgba(0,0,0,.45);`;
+      el.appendChild(label);
+    }
+    el.animate([{ opacity: 1 }, { opacity: 0 }], {
+      duration: 350,
+      delay: shownMs - 350,
+      fill: 'forwards',
+    });
+    pings.add(el);
+    const end = performance.now() + shownMs;
+    const place = () => {
+      if (!pings.has(el)) return; // gone already
+      if (performance.now() >= end || !video.isConnected) {
+        dropPing(el);
+        return;
+      }
+      placeOnTop(el);
+      const at = RazomShared.pictureToClient(pictureRect(video), x, y);
+      el.style.left = `${at.left}px`;
+      el.style.top = `${at.top}px`;
+      requestAnimationFrame(place);
+    };
+    place();
+    // rAF does not run in a hidden tab: the timer still takes the ping away.
+    setTimeout(() => dropPing(el), shownMs + 100);
+  }
+
+  /**
+   * In fullscreen only the fullscreen element is drawn, so the ping goes inside it; but nothing
+   * inside a <video> is drawn, so when the video itself is fullscreen (native controls) the ping
+   * becomes a popover: the browser's top layer, above the fullscreen video.
+   */
+  function placeOnTop(el) {
+    const fs = document.fullscreenElement;
+    const popover = fs instanceof HTMLVideoElement && typeof el.showPopover === 'function';
+    const host = popover ? document.body || document.documentElement : overlayHost();
+    if (el.parentNode !== host) host.appendChild(el);
+    if (popover && !el.matches(':popover-open')) {
+      el.popover = 'manual';
+      // Undo the popover's own look (centred box with border and background).
+      Object.assign(el.style, {
+        inset: 'auto',
+        margin: '0',
+        padding: '0',
+        border: '0',
+        background: 'transparent',
+        overflow: 'visible',
+      });
+      try {
+        el.showPopover();
+      } catch (err) {
+        // Not connected yet, or the page forbids it: drawn as a plain element.
+      }
+    } else if (!popover && el.popover && el.matches(':popover-open')) {
+      el.hidePopover(); // out of the video's fullscreen: a plain element again
+    }
+  }
+
+  function dropPing(el) {
+    el.remove();
+    pings.delete(el);
+  }
+
   ns.overlays = {
+    pictureRect,
+    showPing,
     UI,
     overlayHost,
     showToast,

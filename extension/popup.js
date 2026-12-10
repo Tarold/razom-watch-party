@@ -311,7 +311,17 @@ function renderPrefs(saved) {
   for (const [key, id] of Object.entries(PREF_INPUTS)) {
     $(id).checked = prefs[key];
   }
+  $('pref-ping-button').value = RazomShared.pingButtonPref(prefs);
 }
+
+// Which mouse button pings a spot of the video for the others (content.js reads it).
+$('pref-ping-button').addEventListener('change', (e) => {
+  chrome.storage.local.get('prefs', (res) => {
+    const prefs = { ...DEFAULT_PREFS, ...(res.prefs || {}) };
+    prefs.pingButton = e.target.value;
+    chrome.storage.local.set({ prefs });
+  });
+});
 
 for (const [key, id] of Object.entries(PREF_INPUTS)) {
   $(id).addEventListener('change', (e) => {

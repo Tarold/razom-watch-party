@@ -67,6 +67,8 @@ type Buffering = { timer: GraceTimer | null };
 export const BUFFERING_MAX_WAIT_MS = 15_000;
 /** A paused seek further than this during a wait is a manual change that ends the wait. */
 const WAIT_SEEK_TOLERANCE_S = 0.5;
+/** A member's pings closer together than this are dropped (a stuck button, a script). */
+export const POINT_MIN_INTERVAL_MS = 150;
 /** Room codes are three digits; only such codes can be recreated. */
 const ROOM_ID_PATTERN = /^\d{3}$/;
 
@@ -132,6 +134,8 @@ export class RoomService {
   private readonly waits = new Map<string, Wait>();
   /** Members whose player is buffering, by room, then user. */
   private readonly buffering = new Map<string, Map<string, Buffering>>();
+  /** When each connection last pinged a point (see point()). */
+  private readonly lastPointAt = new WeakMap<Connection, number>();
 
   constructor(
     private readonly store: RoomStore,
@@ -539,6 +543,36 @@ export class RoomService {
   }
 
   /**
+   * A member pinged a point on the video: the others are told (member-point). Only a member's
+   * own socket counts, and pings closer together than POINT_MIN_INTERVAL_MS are dropped.
+   */
+  point(
+    roomId: string,
+    userId: string,
+    x: number,
+    y: number,
+    connection: Connection,
+  ): void {
+    const room = this.rooms.get(roomId);
+    if (!room || room.members.get(userId) !== connection) return;
+    const now = this.now();
+    const last = this.lastPointAt.get(connection);
+    if (last !== undefined && now - last < POINT_MIN_INTERVAL_MS) return;
+    this.lastPointAt.set(connection, now);
+    broadcast(
+      room,
+      {
+        action: 'member-point',
+        userId,
+        displayName: room.names.get(userId) ?? null,
+        x,
+        y,
+      },
+      connection,
+    );
+  }
+
+  /**
    * Forgets a member's buffering (or every member's in the room when no user is given),
    * stopping its max-wait timer; returns what was forgotten for one user. Sends nothing.
    */
@@ -847,6 +881,7 @@ export class RoomService {
       ...this.tokenField(room),
       ...this.accessFields(room),
       acksUpdates: true,
+      points: true,
     });
     // Only a member the others saw leave is announced; a socket replaced in place is not.
     if (room.departed.delete(userId)) {
