@@ -449,6 +449,26 @@ if (window === window.top) {
   });
 }
 
+// --- Back / forward cache ---
+// Chrome keeps a page we navigate away from frozen, with this script and its state, and shows
+// it again on Back / Forward (pageshow.persisted): no load, no media events, so nothing would
+// re-sync it. Leaving lets the video go quietly (the service worker still counts the tab as
+// synced: a reloaded page re-attaches the same way); coming back reports it again, and the
+// service worker re-attaches it and sends the room's current state, unless syncing moved to
+// another tab meanwhile.
+window.addEventListener('pagehide', (event) => {
+  if (!event.persisted || !activeVideo) return;
+  cancelScheduledStart();
+  clearTimeout(playWatch);
+  playWatch = null;
+  releaseVideo();
+});
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted || !inRoom) return;
+  reportedKeys.clear();
+  reportBiggestVideo();
+});
+
 // --- Detaching ---
 function detachListeners() {
   stopDriftCorrection();

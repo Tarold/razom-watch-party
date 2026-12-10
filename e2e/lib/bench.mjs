@@ -310,7 +310,7 @@ export class User {
     this.bench.timeline(this.name, line);
   }
 
-  async launch({ locale = 'en-US', autoplay = true, extraArgs = [] } = {}) {
+  async launch({ locale = 'en-US', autoplay = true, bfcache = false, extraArgs = [] } = {}) {
     this.profile = mkdtempSync(join(tmpdir(), `razom-e2e-${this.name}-`));
     this.extDir = join(this.profile, 'extension');
     cpSync(EXTENSION_DIR, this.extDir, { recursive: true });
@@ -328,6 +328,8 @@ export class User {
       locale,
       viewport: { width: 1000, height: 700 },
       args,
+      // Playwright turns the back/forward cache off; Chrome restores pages from it on Back.
+      ignoreDefaultArgs: bfcache ? ['--disable-back-forward-cache'] : undefined,
     });
     this.context.on('page', (p) => this.watchPage(p));
     this.context.pages().forEach((p) => this.watchPage(p));
@@ -622,7 +624,8 @@ class Bench {
     await this.server.start();
   }
 
-  /** A new user (own browser profile). Options: locale, autoplay (default true), extraArgs. */
+  /** A new user (own browser profile). Options: locale, autoplay (default true), bfcache (default false, as
+   * Playwright has it; true restores pages on Back as Chrome does), extraArgs. */
   async user(name, opts) {
     const u = new User(this, name);
     this.users.push(u);
