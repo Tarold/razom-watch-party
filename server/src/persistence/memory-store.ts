@@ -7,6 +7,7 @@ type StoredRoom = {
   name: string;
   ownerId: string;
   settings: RoomSettings;
+  passwordHash: string | null;
 };
 
 /** A member of a room; a user in no room has no entry, so the map holds only members. */
@@ -27,6 +28,7 @@ export class MemoryRoomStore implements RoomStore {
     name: string;
     ownerId: string;
     settings: RoomSettings;
+    passwordHash: string | null;
   }): Promise<void> {
     if (this.rooms.has(room.id)) {
       return Promise.reject(new Error(`Room ${room.id} already exists`));
@@ -46,6 +48,7 @@ export class MemoryRoomStore implements RoomStore {
       name: room.name,
       ownerId: room.ownerId,
       settings: { ...room.settings },
+      passwordHash: room.passwordHash,
       hosts,
     });
   }
@@ -65,6 +68,12 @@ export class MemoryRoomStore implements RoomStore {
   updateSettings(roomId: string, settings: RoomSettings): Promise<void> {
     const room = this.rooms.get(roomId);
     if (room) room.settings = { ...settings };
+    return Promise.resolve();
+  }
+
+  updatePassword(roomId: string, passwordHash: string | null): Promise<void> {
+    const room = this.rooms.get(roomId);
+    if (room) room.passwordHash = passwordHash;
     return Promise.resolve();
   }
 

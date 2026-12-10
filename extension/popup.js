@@ -10,6 +10,9 @@ function applyTexts() {
   for (const el of document.querySelectorAll('[data-i18n-title]')) {
     el.title = t(el.dataset.i18nTitle);
   }
+  for (const el of document.querySelectorAll('[data-i18n-placeholder]')) {
+    el.placeholder = t(el.dataset.i18nPlaceholder);
+  }
   for (const b of document.querySelectorAll('.lang-toggle button')) {
     b.classList.toggle('on', b.dataset.lang === lang);
   }
@@ -61,6 +64,7 @@ function updateUI() {
       'connected',
       'reconnecting',
       'isOwner',
+      'hasPassword',
       'settings',
       'videoAttached',
       'clock',
@@ -139,6 +143,10 @@ function updateUI() {
       show($('btn-unsync-video'), Boolean(data.videoAttached));
 
       // Room settings: the owner only
+      show($('room-lock'), Boolean(data.hasPassword));
+      // Only the owner sets the password (the server checks it too).
+      show($('password-form'), Boolean(data.isOwner));
+      show($('btn-remove-password'), Boolean(data.isOwner && data.hasPassword));
       show($('admin-controls'), Boolean(data.isOwner));
       if (data.isOwner) {
         $('chk-democracy').checked = Boolean(data.settings && data.settings.democracy);
@@ -158,8 +166,27 @@ function updateUI() {
   );
 }
 
+/**
+ * The password typed for the next create or join: '' for none, null if it is too short or long
+ * (and says so). Sent to the service worker once and cleared from the field: nothing stores it.
+ */
+function takePassword(resultId) {
+  const input = $('room-password-input');
+  const password = input.value;
+  if (password && (password.length < 4 || password.length > 128)) {
+    $(resultId).textContent = t('passwordTooShort');
+    input.focus();
+    return null;
+  }
+  input.value = '';
+  return password;
+}
+
 $('btn-create').addEventListener('click', () => {
-  chrome.runtime.sendMessage({ action: 'create-room' });
+  const password = takePassword('join-result');
+  if (password === null) return;
+  chrome.storage.local.remove('lastError');
+  chrome.runtime.sendMessage({ action: 'create-room', password });
 });
 
 // Join: type the code and press ➤ or Enter.
@@ -175,15 +202,39 @@ $('join-form').addEventListener('submit', (e) => {
     $('room-code-input').focus();
     return;
   }
+  // Any length here: a wrong one is the server's to refuse (and count).
+  const password = $('room-password-input').value;
+  $('room-password-input').value = '';
   $('join-result').textContent = t('joining');
   chrome.storage.local.remove('lastError');
-  chrome.runtime.sendMessage({ action: 'join-room', roomId: code });
+  chrome.runtime.sendMessage({ action: 'join-room', roomId: code, password });
 });
 
 $('btn-rejoin').addEventListener('click', () => {
+  const password = $('room-password-input').value;
+  $('room-password-input').value = '';
   $('join-result').textContent = t('joining');
   chrome.storage.local.remove('lastError');
-  chrome.runtime.sendMessage({ action: 'rejoin-last-room' });
+  chrome.runtime.sendMessage({ action: 'rejoin-last-room', password });
+});
+
+// The owner sets or changes the room's password (➤), or removes it (✕).
+$('password-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = $('new-password-input');
+  const password = input.value;
+  if (password.length < 4 || password.length > 128) {
+    $('password-result').textContent = t('passwordTooShort');
+    input.focus();
+    return;
+  }
+  input.value = '';
+  $('password-result').textContent = t('passwordSet');
+  chrome.runtime.sendMessage({ action: 'set-password', password });
+});
+$('btn-remove-password').addEventListener('click', () => {
+  $('password-result').textContent = t('passwordRemoved');
+  chrome.runtime.sendMessage({ action: 'set-password', password: null });
 });
 
 $('btn-copy').addEventListener('click', async () => {

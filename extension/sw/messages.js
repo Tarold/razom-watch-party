@@ -10,15 +10,24 @@ chrome.runtime.onMessage.addListener((req, sender) => {
 async function onRuntimeMessage(req, sender) {
   await ready;
   // Popup actions (create / join / leave)
-  if (req.action === 'create-room' || req.action === 'join-room')
+  if (req.action === 'create-room' || req.action === 'join-room') {
+    joinPassword = typeof req.password === 'string' && req.password ? req.password : null;
     connect(req.roomId, req.action);
+  }
 
   if (req.action === 'leave-room') {
     const res = await chrome.storage.local.get('syncedTabId');
     endRoom(res.syncedTabId);
     chrome.storage.local.set({ lastRoom: null, connectionFailed: null });
   }
-  if (req.action === 'rejoin-last-room') rejoinLastRoom();
+  if (req.action === 'rejoin-last-room') {
+    joinPassword = typeof req.password === 'string' && req.password ? req.password : null;
+    rejoinLastRoom();
+  }
+  // The owner sets, changes or (null) removes the room's password.
+  if (req.action === 'set-password') {
+    sendRoom('set-password', { password: req.password || null });
+  }
   // A content script saw its window go online: the worker's own event may not have fired.
   if (req.action === 'network-online') reconnectNow();
   if (req.action === 'request-server-state') {

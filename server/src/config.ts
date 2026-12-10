@@ -25,6 +25,11 @@ const envSchema = z.object({
   ROOM_TOKEN_SECRET: z.string().min(16).optional(),
   /** Refuse to recreate a room without a valid room token (pre-token extensions). Needs a secret. */
   REQUIRE_ROOM_TOKEN: booleanFromEnv.default(false),
+  /**
+   * The header a proxy in front of the server puts the client's address in (x-forwarded-for
+   * on Render), for the wrong-password limit. Unset: the socket's own address.
+   */
+  CLIENT_IP_HEADER: z.string().min(1).optional(),
 });
 
 export type Config = {
@@ -33,6 +38,7 @@ export type Config = {
   logLevel: (typeof LOG_LEVELS)[number];
   roomTokenSecret: string | undefined;
   requireRoomToken: boolean;
+  clientIpHeader: string | undefined;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -56,5 +62,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel: parsed.LOG_LEVEL,
     roomTokenSecret: parsed.ROOM_TOKEN_SECRET,
     requireRoomToken: parsed.REQUIRE_ROOM_TOKEN,
+    clientIpHeader: parsed.CLIENT_IP_HEADER,
   };
 }

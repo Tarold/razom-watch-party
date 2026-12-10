@@ -3,6 +3,11 @@
  * Message names and shapes must stay backwards compatible with the published extension.
  */
 import { z } from 'zod';
+import {
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
+  PASSWORD_HASH_PATTERN,
+} from './domain/password.js';
 import { MAX_ROOM_TOKEN_LENGTH } from './domain/room-token.js';
 
 const MAX_ID_LENGTH = 50;
@@ -96,6 +101,15 @@ export const videoInfoSchema = z.object({
   title: z.string().max(300).nullish(),
 });
 
+/** A room password as typed; the server only ever keeps its hash (domain/password.ts). */
+export const passwordSchema = z
+  .string()
+  .min(MIN_PASSWORD_LENGTH)
+  .max(MAX_PASSWORD_LENGTH);
+const passwordHashSchema = z.string().regex(PASSWORD_HASH_PATTERN);
+/** An access token (domain/room-token.ts): proof of an earlier join, instead of the password. */
+const accessTokenSchema = z.string().min(1).max(MAX_ROOM_TOKEN_LENGTH);
+
 /**
  * What a reconnecting client remembers about its room. If the server restarted and lost the
  * room, it is recreated from this, so the session continues with the same code.
@@ -113,6 +127,8 @@ export const roomRestoreSchema = z.object({
    * client cannot make itself owner by recreating a room; see domain/room-token.ts.
    */
   roomToken: z.string().min(1).max(MAX_ROOM_TOKEN_LENGTH).optional(),
+  /** The room's password hash, as the server sent it; covered by `roomToken`. */
+  passwordHash: passwordHashSchema.optional(),
 });
 
 const base = { userId: userIdSchema };
@@ -134,6 +150,8 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
     roomId: z.unknown().optional(), // the extension sends `roomId: undefined`
     payload: z.object({ url: dropUnless(webUrlSchema).optional() }).nullish(),
     displayName: displayNameSchema,
+    /** Locks the new room with a password (newer clients). */
+    password: passwordSchema.optional(),
   }),
   z.object({
     ...base,
@@ -141,6 +159,9 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
     roomId: roomIdSchema,
     restore: roomRestoreSchema.optional(),
     displayName: displayNameSchema,
+    /** For a room with a password: the password, or an access token from an earlier join. */
+    password: z.string().max(MAX_PASSWORD_LENGTH).optional(),
+    accessToken: accessTokenSchema.optional(),
   }),
   /** Clock sync and keep-alive: answered with `pong` carrying the server time. */
   z.object({
@@ -183,6 +204,13 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
     roomId: roomIdSchema,
     payload: z.object({ settings: settingsPatchSchema.optional() }),
   }),
+  /** The owner sets, changes (a password) or removes (null) the room's password. */
+  z.object({
+    ...base,
+    action: z.literal('set-password'),
+    roomId: roomIdSchema,
+    payload: z.object({ password: passwordSchema.nullable() }),
+  }),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
@@ -212,6 +240,11 @@ export type ServerMessage =
       video: VideoInfo | null;
       /** Signed owner/hosts attestation to send back in `restore.roomToken` (newer clients). */
       roomToken?: string;
+      hasPassword: boolean;
+      /** With a password: its hash, to send back in `restore.passwordHash`. */
+      passwordHash?: string;
+      /** With a password: send it back as `accessToken` on later joins (not the password). */
+      accessToken?: string;
       /**
        * This server acks every video-update with its `updateId` and checks `baseVersion` /
        * `ifUnchanged` (see video-update-ack). Older servers leave it out.
@@ -298,6 +331,10 @@ export type ServerMessage =
       settings: RoomSettings;
       /** Recomputed on every change of owner or hosts; replaces the previous one. */
       roomToken?: string;
+      /** The password fields as in `joined`: they change when the owner changes the password. */
+      hasPassword: boolean;
+      passwordHash?: string;
+      accessToken?: string;
     }
   | {
       action: 'error';
@@ -323,6 +360,9 @@ export const ERRORS = {
   internal: 'Internal server error',
   notInRoom: 'Not in this room',
   identityMismatch: 'User id cannot change on this connection',
+  passwordRequired: 'This room needs a password',
+  wrongPassword: 'Wrong room password',
+  tooManyAttempts: 'Too many wrong passwords, try again in a few minutes',
 } as const;
 
 /** Every error code; `invalidMessage` has no fixed text (it carries the parse error). */

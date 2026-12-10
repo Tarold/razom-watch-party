@@ -54,6 +54,7 @@ The extension is built on Manifest V3. The server is a TypeScript service on Nod
 
 - **In memory, no database.** Rooms, owners, members and their roles, settings and playback state all live in the server's memory.
 - **Survives restarts.** A restart loses every room, so each extension reconnects and recreates its room from what it remembers: same code, owner, hosts, settings and playback position. A signed room token (`ROOM_TOKEN_SECRET`) proves the owner and hosts, so nobody else can recreate the room as theirs.
+- **Room passwords.** The owner may lock a room with a password, at creation or later. The server keeps only a salted scrypt hash, never the password, and never logs it. Members get an access token instead, so the extension never stores the password; a new password voids the old tokens. Wrong passwords are limited to 5 per client and 10 per room in 5 minutes (room codes are only three digits). The hash is part of the signed room token, so a room recreated after a restart keeps its password.
 - **Validated input.** Every message is parsed with a Zod discriminated union. Malformed messages get an `error` reply instead of crashing the handler. The protocol is unchanged, so the published extension works as is.
 - **No races.** Messages from one socket are processed in order, and operations on one room are serialised with a per-room async mutex. A join can't interleave with the deletion of the same room, and two concurrent creates never get the same code.
 - **Reconnect-safe.** If a user reconnects before their old socket closes, the late close does not remove them from the room.
@@ -83,6 +84,7 @@ npm run dev            # watch mode via tsx; `npm run build && npm start` for pr
 | `LOG_LEVEL`           | `info`             | pino log level                                                            |
 | `ROOM_TOKEN_SECRET`   | unset (tokens off) | Signs room tokens (proof of room ownership after a restart). 16+ chars    |
 | `REQUIRE_ROOM_TOKEN`  | `false`            | Recreate rooms only with a valid token (old extensions can't); needs secret |
+| `CLIENT_IP_HEADER`    | unset (socket address) | Header with the client's address behind a proxy (`x-forwarded-for` on Render), for the password limit |
 
 **2. Load the extension:**
 

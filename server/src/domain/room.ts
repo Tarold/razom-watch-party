@@ -23,6 +23,8 @@ export type Room = {
   /** Users allowed to control playback when democracy mode is off. */
   hosts: string[];
   settings: RoomSettings;
+  /** Salted scrypt hash of the room's password (domain/password.ts), null for an open room. */
+  passwordHash: string | null;
   /** Live-only state: never persisted, reset when a room is restored after a restart. */
   videoUrl: string | null;
   /** The episode/video being watched; `videoUrl` mirrors its page URL. */
@@ -355,6 +357,7 @@ export function roomMetaMessage(room: Room): ServerMessage {
     ownerId: room.ownerId,
     hosts: [...room.hosts],
     settings: { ...room.settings },
+    hasPassword: room.passwordHash !== null,
   };
 }
 

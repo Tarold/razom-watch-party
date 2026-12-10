@@ -7,6 +7,7 @@ const room = (id: string, ownerId: string) => ({
   name: `Room ${id}`,
   ownerId,
   settings: { ...DEFAULT_SETTINGS },
+  passwordHash: null,
 });
 
 describe('MemoryRoomStore', () => {

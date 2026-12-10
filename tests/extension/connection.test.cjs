@@ -112,11 +112,14 @@ test('every server error code is classified for a rejoin, and nothing else', () 
   }
 });
 
-test('non-retryable errors: the room is gone, the identity is wrong, no free codes', () => {
+test('non-retryable errors: the room is gone, the identity is wrong, no free codes, a password', () => {
   assert.deepEqual([...NON_RETRYABLE_ERRORS].sort(), [
     'identityMismatch',
     'noFreeRoomIds',
+    'passwordRequired',
     'roomNotFound',
+    'tooManyAttempts',
+    'wrongPassword',
   ]);
   for (const code of NON_RETRYABLE_ERRORS) assert.equal(joinErrorOutcome(code), 'fatal');
 });

@@ -21,5 +21,9 @@ services:
       # restart. Render generates a random value once and keeps it across deploys/restarts.
       - key: ROOM_TOKEN_SECRET
         generateValue: true
+      # Render's proxy puts the client's address here: wrong room passwords are limited per
+      # client (5 per 5 minutes) and per room (10 per 5 minutes, which a fake header can't dodge).
+      - key: CLIENT_IP_HEADER
+        value: x-forwarded-for
       # REQUIRE_ROOM_TOKEN is left unset (false), so extensions older than the one that sends
       # room tokens can still recreate their rooms. Set it to true once nobody uses them.

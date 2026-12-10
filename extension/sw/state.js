@@ -97,6 +97,11 @@ let connectStarting = 0;
 let joinPending = false;
 /** 'create-room' or 'join-room': only a joiner is taken to the room's video. */
 let lastConnectAction = null;
+/**
+ * The room password typed in the popup, for the next create or join only: kept in memory
+ * until the server answers, never in storage. Later joins send the access token instead.
+ */
+let joinPassword = null;
 /** In a room with the socket down: the badge shows "!" (it wins over the ▶ offer). */
 let connectionLost = false;
 /** Other members whose player is buffering ({ userId, displayName }), from member-buffering. */

@@ -6,6 +6,7 @@ export type PersistedRoom = {
   name: string;
   ownerId: string;
   settings: RoomSettings;
+  passwordHash: string | null;
   /** Members currently assigned the OWNER or HOST role. */
   hosts: string[];
 };
@@ -21,11 +22,13 @@ export interface RoomStore {
     name: string;
     ownerId: string;
     settings: RoomSettings;
+    passwordHash: string | null;
   }): Promise<void>;
   findRoom(roomId: string): Promise<PersistedRoom | null>;
   roomExists(roomId: string): Promise<boolean>;
   deleteRoom(roomId: string): Promise<void>;
   updateSettings(roomId: string, settings: RoomSettings): Promise<void>;
+  updatePassword(roomId: string, passwordHash: string | null): Promise<void>;
   /** Adds a user to a room (moving them out of any previous room) with the given role. */
   addMember(roomId: string, userId: string, role: MemberRole): Promise<void>;
   removeMember(roomId: string, userId: string): Promise<void>;

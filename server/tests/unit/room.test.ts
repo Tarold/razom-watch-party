@@ -27,6 +27,7 @@ function makeRoom(overrides: Partial<Room> = {}): Room {
       gracePeriodSec: 0,
       pauseWhenMemberDrops: false,
     },
+    passwordHash: null,
     videoUrl: null,
     video: null,
     playerState: { playerStatus: 'INIT', second: 0, timestamp: 0 },

@@ -260,6 +260,11 @@
         <span class="muted small" id="version"></span>
         <span class="seg lang-toggle" data-i18n-title="language"><button data-lang="en">EN</button><button data-lang="uk">УК</button></span>
       </div>
+      <label class="row" data-i18n-title="roomPasswordHint">
+        <span class="ic">🔑</span>
+        <span class="grow" data-i18n="roomPassword"></span>
+        <input id="room-password-input" class="name-input" type="password" maxlength="128" autocomplete="off" data-i18n-placeholder="roomPasswordPlaceholder" />
+      </label>
       <button id="btn-create" class="row">
         <span class="ic">＋</span><span class="grow act" data-i18n="createRoom"></span>
       </button>
@@ -284,6 +289,7 @@
         <svg class="logo"><use href="#R" /></svg>
         <span id="display-room-id" class="code">---</span>
         <button id="btn-copy" class="icon-btn" data-i18n-title="copyCode">⧉</button>
+        <span id="room-lock" class="hidden" data-i18n-title="roomLocked">🔒</span>
         <span class="grow"></span>
         <span class="seg lang-toggle" data-i18n-title="language"><button data-lang="en">EN</button><button data-lang="uk">УК</button></span>
         <span id="connection-status" class="muted small" title=""></span>
@@ -303,6 +309,14 @@
         <span id="sync-tab-label" class="grow act"></span>
       </button>
       <div id="sync-tab-result" class="note"></div>
+      <form id="password-form" class="row hidden" data-i18n-title="roomPasswordOwnerHint">
+        <span class="ic">🔑</span>
+        <span class="grow" data-i18n="roomPassword"></span>
+        <input id="new-password-input" class="name-input" style="width: 84px" type="password" maxlength="128" autocomplete="new-password" data-i18n-placeholder="newPasswordPlaceholder" />
+        <button class="send" type="submit" data-i18n-title="setPassword">➤</button>
+        <button id="btn-remove-password" class="icon-btn hidden" type="button" data-i18n-title="removePassword">✕</button>
+      </form>
+      <div id="password-result" class="note"></div>
       <div id="admin-controls" class="hidden">
         <label class="row">
           <span class="ic">👑</span>

@@ -220,3 +220,21 @@ test('videoLabel always shows the site, not only the title the room sent', () =>
   );
   assert.equal(shared.videoLabel({ pageUrl: 'https://site.ua/x' }), 'site.ua');
 });
+
+test('every server error code has a text in both languages', () => {
+  const fs = require('node:fs');
+  const protocol = fs.readFileSync(path.join(__dirname, '../../server/src/protocol.ts'), 'utf8');
+  const block = protocol.slice(protocol.indexOf('export const ERRORS = {'));
+  const codes = [...block.slice(0, block.indexOf('} as const')).matchAll(/^  (\w+):/gm)].map((m) => m[1]);
+  assert.ok(codes.includes('wrongPassword'));
+  for (const lang of ['en', 'uk']) {
+    const messages = JSON.parse(
+      fs.readFileSync(path.join(__dirname, `../../extension/_locales/${lang}/messages.json`), 'utf8'),
+    );
+    for (const code of [...codes, 'passwordUnsupported']) {
+      const key = shared.errorTextKey({ code });
+      assert.ok(key, `${code} has a text key`);
+      assert.ok(messages[key], `${lang}: ${key}`);
+    }
+  }
+});

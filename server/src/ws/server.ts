@@ -23,6 +23,11 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 export type SyncServerOptions = {
   service: RoomService;
   logger: Logger;
+  /**
+   * A header the proxy in front of the server puts the client's address in (e.g.
+   * x-forwarded-for on Render); its first entry is used. Unset: the socket's own address.
+   */
+  clientIpHeader?: string;
 };
 
 export type SyncServer = {
@@ -40,7 +45,11 @@ class ClientSession implements Connection {
   alive = true;
   private queue: Promise<void> = Promise.resolve();
 
-  constructor(readonly socket: WebSocket) {}
+  constructor(
+    readonly socket: WebSocket,
+    /** The client's address, for the wrong-password limit. */
+    readonly address: string,
+  ) {}
 
   get isOpen(): boolean {
     return this.socket.readyState === WebSocket.OPEN;
@@ -59,6 +68,7 @@ class ClientSession implements Connection {
 export function createSyncServer({
   service,
   logger,
+  clientIpHeader,
 }: SyncServerOptions): SyncServer {
   let shuttingDown = false;
   const httpServer = createServer((req, res) => {
@@ -117,6 +127,7 @@ export function createSyncServer({
           session,
           message.payload?.url,
           message.displayName,
+          message.password,
         );
         if (room) session.roomId = room.id;
         break;
@@ -129,6 +140,15 @@ export function createSyncServer({
           session,
           message.restore,
           message.displayName,
+          {
+            ...(message.password === undefined
+              ? {}
+              : { password: message.password }),
+            ...(message.accessToken === undefined
+              ? {}
+              : { accessToken: message.accessToken }),
+            client: session.address,
+          },
         );
         if (room) session.roomId = room.id;
         break;
@@ -181,6 +201,15 @@ export function createSyncServer({
           session,
         );
         break;
+      case 'set-password':
+        if (!inSessionRoom(session, message.roomId)) break;
+        await service.setPassword(
+          message.roomId,
+          message.userId,
+          message.payload.password,
+          session,
+        );
+        break;
     }
   }
 
@@ -204,8 +233,11 @@ export function createSyncServer({
 
   const sessions = new WeakMap<WebSocket, ClientSession>();
 
-  wss.on('connection', (socket) => {
-    const session = new ClientSession(socket);
+  wss.on('connection', (socket, req) => {
+    const session = new ClientSession(
+      socket,
+      clientAddress(req, clientIpHeader),
+    );
     sessions.set(socket, session);
     socket.on('pong', () => {
       session.alive = true;
@@ -317,6 +349,17 @@ export function createSyncServer({
       });
     },
   };
+}
+
+/** The client's address: from the proxy's header if configured, else the socket's. */
+function clientAddress(
+  req: IncomingMessage,
+  header: string | undefined,
+): string {
+  const forwarded = header ? req.headers[header.toLowerCase()] : undefined;
+  const value = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  const first = value?.split(',')[0]?.trim();
+  return first || req.socket.remoteAddress || 'unknown';
 }
 
 function rawToString(data: RawData): string {

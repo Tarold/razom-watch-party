@@ -65,6 +65,7 @@ describe('RoomService', () => {
           },
           videoUrl: 'https://v.example',
           video: { pageUrl: 'https://v.example' },
+          hasPassword: false,
           acksUpdates: true,
         },
         {
@@ -72,6 +73,7 @@ describe('RoomService', () => {
           users: ['alice'],
           ownerId: 'alice',
           hosts: ['alice'],
+          hasPassword: false,
           settings: {
             democracy: true,
             startDelayMs: 1500,
@@ -97,6 +99,7 @@ describe('RoomService', () => {
         id: '550',
         name: 'x',
         ownerId: 'someone',
+        passwordHash: null,
         settings: {
           democracy: true,
           startDelayMs: 1500,
@@ -206,6 +209,7 @@ describe('RoomService', () => {
         id: '321',
         name: 'x',
         ownerId: 'alice',
+        passwordHash: null,
         settings: {
           democracy: true,
           startDelayMs: 1500,
@@ -248,6 +252,7 @@ describe('RoomService', () => {
         users: ['bob', 'carol'],
         ownerId: 'bob',
         hosts: ['alice', 'bob'],
+        hasPassword: false,
         settings: {
           democracy: true,
           startDelayMs: 1500,

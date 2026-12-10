@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { Logger } from '../logger.js';
 import type { RoomStore } from '../persistence/room-store.js';
 import {
@@ -11,7 +12,13 @@ import {
   errorMessage,
 } from '../protocol.js';
 import { KeyedMutex } from './keyed-mutex.js';
-import { signRoomToken, verifyRoomToken } from './room-token.js';
+import { AttemptLimiter, hashPassword, verifyPassword } from './password.js';
+import {
+  signAccessToken,
+  signRoomToken,
+  verifyAccessToken,
+  verifyRoomToken,
+} from './room-token.js';
 import {
   type Connection,
   type Room,
@@ -78,7 +85,24 @@ export type RoomServiceOptions = {
    * a 10 s grace period passes quickly; rooms still only accept 0, 10, 30 or 60 s.
    */
   graceMsPerSec?: number;
+  /** Wrong room passwords per client (default 5 per 5 min; tests pass their own clock). */
+  attemptLimiter?: AttemptLimiter;
+  /**
+   * Wrong passwords per room, whoever sends them (default 10 per 5 min): client addresses can
+   * be faked behind a proxy, a room cannot. Members with an access token are never held up.
+   */
+  roomAttemptLimiter?: AttemptLimiter;
 };
+
+/** How a join proves it may enter a room with a password (see checkAccess). */
+export type JoinAccess = {
+  password?: string;
+  accessToken?: string;
+  /** Who is trying (an IP address), for the wrong-password limit. */
+  client?: string;
+};
+
+type AccessRefusal = 'passwordRequired' | 'wrongPassword' | 'tooManyAttempts';
 
 /**
  * Owns all live rooms. Persistent facts (room, owner, members, settings) go through the
@@ -95,6 +119,13 @@ export class RoomService {
   private readonly roomTokenSecret: string | undefined;
   private readonly requireRoomToken: boolean;
   private readonly graceMsPerSec: number;
+  /**
+   * Signs access tokens: the room token secret, else one per process (a restart then asks
+   * members who come back for the password again).
+   */
+  private readonly accessSecret: string;
+  private readonly attempts: AttemptLimiter;
+  private readonly roomAttempts: AttemptLimiter;
   /** Pending grace periods by room, then user: when one fires, that member has left. */
   private readonly graceTimers = new Map<string, Map<string, GraceTimer>>();
   /** Rooms waiting for dropped members, by room id. */
@@ -112,6 +143,11 @@ export class RoomService {
     this.roomTokenSecret = options.roomTokenSecret;
     this.requireRoomToken = options.requireRoomToken ?? false;
     this.graceMsPerSec = options.graceMsPerSec ?? 1000;
+    this.accessSecret =
+      options.roomTokenSecret ?? randomBytes(32).toString('base64url');
+    this.attempts = options.attemptLimiter ?? new AttemptLimiter();
+    this.roomAttempts =
+      options.roomAttemptLimiter ?? new AttemptLimiter({ maxFailures: 10 });
   }
 
   get roomCount(): number {
@@ -127,8 +163,17 @@ export class RoomService {
     connection: Connection,
     url: string | undefined,
     displayName?: string,
+    password?: string,
   ): Promise<Room | null> {
+    let passwordHash: string | null = null;
     let id: string | null;
+    try {
+      if (password !== undefined) passwordHash = await hashPassword(password);
+    } catch (err) {
+      this.logger.error({ err }, 'Failed to hash a room password');
+      connection.send(errorMessage('internal'));
+      return null;
+    }
     try {
       id = await this.reserveRoomId();
     } catch (err) {
@@ -143,7 +188,14 @@ export class RoomService {
     const roomId = id;
     try {
       return await this.lock.run(roomId, () =>
-        this.createReservedRoom(roomId, userId, connection, url, displayName),
+        this.createReservedRoom(
+          roomId,
+          userId,
+          connection,
+          url,
+          displayName,
+          passwordHash,
+        ),
       );
     } finally {
       this.reserved.delete(roomId);
@@ -156,6 +208,7 @@ export class RoomService {
     connection: Connection,
     url: string | undefined,
     displayName: string | undefined,
+    passwordHash: string | null,
   ): Promise<Room | null> {
     const room: Room = {
       id,
@@ -163,6 +216,7 @@ export class RoomService {
       ownerId: userId,
       hosts: [userId],
       settings: { ...DEFAULT_SETTINGS },
+      passwordHash,
       videoUrl: url ?? null,
       video: url ? { pageUrl: url } : null,
       playerState: initialPlayerState(this.now()),
@@ -179,6 +233,7 @@ export class RoomService {
         name: room.name,
         ownerId: userId,
         settings: room.settings,
+        passwordHash,
       });
       await this.store.addMember(id, userId, 'OWNER');
     } catch (err) {
@@ -187,7 +242,10 @@ export class RoomService {
       return null;
     }
     this.rooms.set(id, room);
-    this.logger.info({ roomId: id, userId }, 'Room created');
+    this.logger.info(
+      { roomId: id, userId, hasPassword: passwordHash !== null },
+      'Room created',
+    );
     this.addMember(room, userId, connection, displayName);
     return room;
   }
@@ -195,7 +253,8 @@ export class RoomService {
   /**
    * Joins a live room, else one restored from storage. If neither exists and the client sent
    * `restore` (it was in this room before the server restarted), the room is recreated from
-   * what the client remembers.
+   * what the client remembers. A room with a password lets in only its members, a client with
+   * an access token or the password, and whoever recreates it (proven by its room token).
    */
   async joinRoom(
     roomId: string,
@@ -203,15 +262,32 @@ export class RoomService {
     connection: Connection,
     restore?: RoomRestore,
     displayName?: string,
+    access: JoinAccess = {},
   ): Promise<Room | null> {
     return this.lock.run(roomId, async () => {
       try {
-        const room =
-          this.rooms.get(roomId) ??
-          (await this.restoreRoom(roomId)) ??
-          (restore ? await this.recreateRoom(roomId, userId, restore) : null);
+        let room = this.rooms.get(roomId) ?? null;
+        let loaded = false;
+        let recreated = false;
+        if (!room) {
+          room = await this.restoreRoom(roomId);
+          loaded = room !== null;
+        }
+        if (!room && restore) {
+          room = await this.recreateRoom(roomId, userId, restore);
+          recreated = room !== null;
+        }
         if (!room) {
           connection.send(errorMessage('roomNotFound'));
+          return null;
+        }
+        const refusal = recreated
+          ? null
+          : await this.checkAccess(room, userId, access);
+        if (refusal) {
+          // A room loaded from storage just for this join does not stay in memory empty.
+          if (loaded && room.members.size === 0) this.rooms.delete(roomId);
+          connection.send(errorMessage(refusal));
           return null;
         }
         await this.store.addMember(roomId, userId, roleOf(room, userId));
@@ -655,6 +731,41 @@ export class RoomService {
     });
   }
 
+  /** The owner sets, changes or (null) removes the room's password. Members stay in. */
+  async setPassword(
+    roomId: string,
+    userId: string,
+    password: string | null,
+    connection: Connection,
+  ): Promise<void> {
+    await this.lock.run(roomId, async () => {
+      const room = this.rooms.get(roomId);
+      if (!room) {
+        connection.send(errorMessage('roomNotFound'));
+        return;
+      }
+      if (room.ownerId !== userId) {
+        connection.send(errorMessage('notOwner'));
+        return;
+      }
+      try {
+        const hash = password === null ? null : await hashPassword(password);
+        await this.store.updatePassword(roomId, hash);
+        room.passwordHash = hash;
+      } catch (err) {
+        this.logger.error({ err, roomId }, 'Failed to set the room password');
+        connection.send(errorMessage('internal'));
+        return;
+      }
+      this.logger.info(
+        { roomId, hasPassword: room.passwordHash !== null },
+        'Room password changed',
+      );
+      // New hash, new room token and access token: the old ones no longer let anyone in.
+      broadcast(room, this.metaMessage(room));
+    });
+  }
+
   /**
    * Forgets all live rooms without touching storage. Used on shutdown so rooms survive a
    * restart and clients can rejoin them.
@@ -734,6 +845,7 @@ export class RoomService {
       videoUrl: room.videoUrl,
       video: room.video,
       ...this.tokenField(room),
+      ...this.accessFields(room),
       acksUpdates: true,
     });
     // Only a member the others saw leave is announced; a socket replaced in place is not.
@@ -759,7 +871,63 @@ export class RoomService {
 
   /** The member list and roles, with a token for the current owner and hosts. */
   private metaMessage(room: Room): ServerMessage {
-    return { ...roomMetaMessage(room), ...this.tokenField(room) };
+    return {
+      ...roomMetaMessage(room),
+      ...this.tokenField(room),
+      ...this.accessFields(room),
+    };
+  }
+
+  /** What members of a room with a password keep: its hash (for a restore) and an access token. */
+  private accessFields(room: Room): {
+    hasPassword: boolean;
+    passwordHash?: string;
+    accessToken?: string;
+  } {
+    if (!room.passwordHash) return { hasPassword: false };
+    return {
+      hasPassword: true,
+      passwordHash: room.passwordHash,
+      accessToken: signAccessToken(
+        this.accessSecret,
+        room.id,
+        room.passwordHash,
+      ),
+    };
+  }
+
+  /**
+   * Null if `userId` may enter `room`: it has no password, they are a member already (a
+   * replaced socket, or back within the grace period), or they bring a valid access token or
+   * the password. Wrong passwords count against the client (AttemptLimiter).
+   */
+  private async checkAccess(
+    room: Room,
+    userId: string,
+    access: JoinAccess,
+  ): Promise<AccessRefusal | null> {
+    const hash = room.passwordHash;
+    if (!hash || room.members.has(userId)) return null;
+    if (
+      access.accessToken &&
+      verifyAccessToken(this.accessSecret, access.accessToken, room.id, hash)
+    )
+      return null;
+    if (access.password === undefined || access.password === '')
+      return 'passwordRequired';
+    const client = access.client ?? 'unknown';
+    if (!this.attempts.allowed(client) || !this.roomAttempts.allowed(room.id)) {
+      this.logger.warn({ roomId: room.id, client }, 'Too many wrong passwords');
+      return 'tooManyAttempts';
+    }
+    if (await verifyPassword(access.password, hash)) return null;
+    this.attempts.fail(client);
+    this.roomAttempts.fail(room.id);
+    this.logger.warn(
+      { roomId: room.id, userId, client },
+      'Wrong room password',
+    );
+    return 'wrongPassword';
   }
 
   private tokenField(room: Room): { roomToken?: string } {
@@ -769,6 +937,7 @@ export class RoomService {
         roomId: room.id,
         ownerId: room.ownerId,
         hosts: room.hosts,
+        passwordHash: room.passwordHash,
       }),
     };
   }
@@ -784,6 +953,7 @@ export class RoomService {
     ownerId: string,
     hosts: string[],
     token: string | undefined,
+    passwordHash: string | null,
   ): boolean {
     if (!this.roomTokenSecret) return true;
     if (token === undefined) {
@@ -801,7 +971,12 @@ export class RoomService {
       return true;
     }
     if (
-      verifyRoomToken(this.roomTokenSecret, token, { roomId, ownerId, hosts })
+      verifyRoomToken(this.roomTokenSecret, token, {
+        roomId,
+        ownerId,
+        hosts,
+        passwordHash,
+      })
     )
       return true;
     if (!this.requireRoomToken) {
@@ -832,6 +1007,7 @@ export class RoomService {
       ownerId: persisted.ownerId,
       hosts,
       settings: persisted.settings,
+      passwordHash: persisted.passwordHash,
       videoUrl: null,
       video: null,
       playerState: initialPlayerState(this.now()),
@@ -859,7 +1035,17 @@ export class RoomService {
       ownerId,
       ...new Set((restore.hosts ?? []).filter((id) => id !== ownerId)),
     ];
-    if (!this.mayRecreate(roomId, userId, ownerId, hosts, restore.roomToken))
+    const passwordHash = restore.passwordHash ?? null;
+    if (
+      !this.mayRecreate(
+        roomId,
+        userId,
+        ownerId,
+        hosts,
+        restore.roomToken,
+        passwordHash,
+      )
+    )
       return null;
     const room: Room = {
       id: roomId,
@@ -867,6 +1053,7 @@ export class RoomService {
       ownerId,
       hosts,
       settings: mergeSettings({ ...DEFAULT_SETTINGS }, restore.settings ?? {}),
+      passwordHash,
       videoUrl: restore.video?.pageUrl ?? restore.videoUrl ?? null,
       video:
         restore.video ??
@@ -889,6 +1076,7 @@ export class RoomService {
       name: room.name,
       ownerId,
       settings: room.settings,
+      passwordHash,
     });
     this.rooms.set(roomId, room);
     this.logger.info(

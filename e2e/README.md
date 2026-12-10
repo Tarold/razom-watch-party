@@ -68,7 +68,7 @@ Options: `benchTest(name, fn, { timeout, serverEnv: {...}, todo: 'why', skip, on
 
 | | |
 |---|---|
-| Room | `createRoom()` → code, `joinRoom(code)`, `tryJoinRoom(code)` → `{ joined, error }`, `leaveRoom()`, `send({ action, ... })` (any popup message, e.g. `update-settings`), `setDisplayName(n)` |
+| Room | `createRoom({ password })` → code, `joinRoom(code, { password })`, `tryJoinRoom(code, { password })` → `{ joined, error }`, `leaveRoom()`, `send({ action, ... })` (any popup message, e.g. `update-settings`), `setDisplayName(n)` |
 | Tabs | `openVideo(nameOrPath)` (open + sync), `openPage(nameOrPath, { host })` (open only), `syncTab(page)`, `waitSyncedTab()`, `sitePages()`, `tabId(page)` |
 | State | `storage(keys)`, `waitStorage(pred)` → storage, `waitSettled(code)`, `debugState()` (socket, joinPending, resyncPending, offlineAction, roomState, …), `sw(fn \| 'expr')` (runs in the worker's global scope: every top-level name in `extension/sw/*.js` is reachable), `popup()`, `popupText()` |
 | Faults | `dropSocket()` (close the WebSocket; the extension reconnects), `setOffline(bool)` (pages only: their online/offline events; the worker's open socket stays up), `killWorker()` (Chrome stops the service worker; it comes back on the next alarm, up to a minute) |

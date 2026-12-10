@@ -243,6 +243,10 @@
     // socket opening and `joined`: the join itself is unaffected.
     notOwner: 'ignore',
     notInRoom: 'ignore',
+    // The room got a password (or a new one) while we were away: the user has to type it.
+    passwordRequired: 'fatal',
+    wrongPassword: 'fatal',
+    tooManyAttempts: 'fatal',
     // A message the server could not parse (any message, e.g. from an older/newer client).
     invalidMessage: 'ignore',
   };
@@ -267,6 +271,10 @@
     internal: 'errInternal',
     notInRoom: 'errNotInRoom',
     identityMismatch: 'errIdentityMismatch',
+    passwordRequired: 'errPasswordRequired',
+    wrongPassword: 'errWrongPassword',
+    tooManyAttempts: 'errTooManyAttempts',
+    passwordUnsupported: 'errPasswordUnsupported',
   };
   const ERROR_MESSAGE_KEYS = {
     'Room not found': 'errRoomNotFound',

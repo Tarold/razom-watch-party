@@ -219,7 +219,10 @@ function connect(roomId, actionType, resume = false, withRestore = resume) {
     if (connectStarting === generation) connectStarting = 0;
   };
 
-  Promise.all([getUserId(), chrome.storage.local.get('displayName')]).then(([userId, res]) => {
+  Promise.all([
+    getUserId(),
+    chrome.storage.local.get(['displayName', 'roomAccess']),
+  ]).then(([userId, res]) => {
     started();
     if (generation !== connectGeneration) return;
     const ws = new WebSocket(SERVER_URL);
@@ -238,6 +241,12 @@ function connect(roomId, actionType, resume = false, withRestore = resume) {
       const msg = { action: actionType, userId: userId, roomId: roomId };
       // Shown to the others when we drop or come back ("Olya is back").
       if (res.displayName) msg.displayName = res.displayName;
+      // A room with a password: the one just typed (sent once), else proof of an earlier join.
+      if (joinPassword) msg.password = joinPassword;
+      const access = res.roomAccess;
+      if (actionType === 'join-room' && access && access.roomId === roomId && access.accessToken) {
+        msg.accessToken = access.accessToken;
+      }
 
       if (actionType === 'create-room') {
         chrome.storage.local.get(['syncedTabId'], (res) => {
@@ -257,7 +266,13 @@ function connect(roomId, actionType, resume = false, withRestore = resume) {
           }
         });
       } else if (withRestore) {
-        buildRestore((restore) => send({ ...msg, restore }));
+        buildRestore((restore) => {
+          // A recreated room keeps its password: the hash is covered by the room token.
+          if (access && access.roomId === roomId && access.passwordHash) {
+            restore.passwordHash = access.passwordHash;
+          }
+          send({ ...msg, restore });
+        });
       } else {
         send(msg);
       }
@@ -465,6 +480,22 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT_ALARM) reconnectNow();
 });
 
+/**
+ * What lets us back into a room with a password without asking again: its access token, and
+ * its hash for a restore. Kept after leaving, so rejoining the same room by its code works
+ * while the password stays the same. Never the password itself.
+ */
+function roomAccessFrom(data) {
+  if (data.hasPassword !== true || !data.accessToken) return { roomAccess: null };
+  return {
+    roomAccess: {
+      roomId: data.roomId,
+      accessToken: data.accessToken,
+      passwordHash: data.passwordHash || null,
+    },
+  };
+}
+
 // --- Server Message Handler ---
 
 function handleServerMessage(data, resume, userId) {
@@ -474,7 +505,16 @@ function handleServerMessage(data, resume, userId) {
       break;
 
     case 'joined': {
+      // A server from before room passwords ignores one: the room is open, and the user must know.
+      if (joinPassword && lastConnectAction === 'create-room' && data.hasPassword !== true) {
+        chrome.storage.local.set({
+          lastError: { message: '', code: 'passwordUnsupported', at: Date.now() },
+        });
+      }
+      joinPassword = null; // in: from now on the access token stands in for it
       const joined = {
+        hasPassword: data.hasPassword === true,
+        ...roomAccessFrom(data),
         roomId: data.roomId,
         roomName: data.roomName,
         connected: true,
@@ -744,6 +784,8 @@ function handleServerMessage(data, resume, userId) {
       // actions until then are queued for it, as while any rejoin is pending.
       if (!resume && joinPending) {
         freshJoinPending = false;
+        joinPassword = null; // wrong or refused: the user types it again
+        // The room we were in is rejoined below without it.
         const generation = connectGeneration;
         chrome.storage.local.get('roomId', (res) => {
           if (generation !== connectGeneration || !res.roomId) return;
@@ -777,6 +819,11 @@ function handleServerMessage(data, resume, userId) {
         // Signed over exactly this ownerId + hosts, so it is stored only together with them
         // (not from 'joined'); re-signed whenever they change. Older servers send none.
         roomToken: data.roomToken || null,
+        // The owner may have set, changed or removed the password meanwhile.
+        hasPassword: data.hasPassword === true,
+      });
+      chrome.storage.local.get('roomId', (res) => {
+        if (res.roomId) chrome.storage.local.set(roomAccessFrom({ ...data, roomId: res.roomId }));
       });
       break;
   }

@@ -250,5 +250,50 @@
   },
   "language": {
     "message": "Language"
+  },
+  "roomPassword": {
+    "message": "Password"
+  },
+  "roomPasswordPlaceholder": {
+    "message": "optional"
+  },
+  "roomPasswordHint": {
+    "message": "Creating: the room will need this password. Joining: the room's password, if it has one."
+  },
+  "roomPasswordOwnerHint": {
+    "message": "Who joins later must type it; members already here stay."
+  },
+  "newPasswordPlaceholder": {
+    "message": "new"
+  },
+  "setPassword": {
+    "message": "Set password"
+  },
+  "removePassword": {
+    "message": "Remove password"
+  },
+  "passwordTooShort": {
+    "message": "The password is 4 to 128 characters"
+  },
+  "passwordSet": {
+    "message": "Password set"
+  },
+  "passwordRemoved": {
+    "message": "Password removed: anyone with the code can join"
+  },
+  "roomLocked": {
+    "message": "This room has a password"
+  },
+  "errPasswordRequired": {
+    "message": "This room has a password: type it and join again"
+  },
+  "errWrongPassword": {
+    "message": "Wrong password"
+  },
+  "errTooManyAttempts": {
+    "message": "Too many wrong passwords, try again in 5 minutes"
+  },
+  "errPasswordUnsupported": {
+    "message": "The server does not support passwords yet: this room is OPEN"
   }
 }

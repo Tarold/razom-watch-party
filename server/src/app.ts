@@ -34,6 +34,7 @@ export async function startApp(
   const server = createSyncServer({
     service,
     logger,
+    ...(config.clientIpHeader ? { clientIpHeader: config.clientIpHeader } : {}),
   });
   const address = await server.listen(config.port, config.host);
   logger.info({ host: config.host, port: address.port }, 'Server listening');

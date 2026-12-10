@@ -439,9 +439,10 @@ export class User {
     await this.sw((n) => chrome.storage.local.set({ displayName: n }), name);
   }
 
-  /** Creates a room from the popup; resolves with its 3-digit code once connected. */
-  async createRoom() {
+  /** Creates a room from the popup (with a password if given); resolves with its code once connected. */
+  async createRoom({ password } = {}) {
     const p = await this.popup();
+    if (password) await p.fill('#room-password-input', password);
     await p.click('#btn-create');
     const s = await this.waitStorage((s) => s.roomId && s.connected, { message: `${this.name} created a room` });
     this.log(`created room ${s.roomId}`);
@@ -449,8 +450,9 @@ export class User {
   }
 
   /** Joins by code from the popup; resolves once connected. */
-  async joinRoom(code) {
+  async joinRoom(code, { password } = {}) {
     const p = await this.popup();
+    if (password) await p.fill('#room-password-input', password);
     await p.fill('#room-code-input', String(code));
     await p.press('#room-code-input', 'Enter');
     await this.waitStorage((s) => s.roomId === String(code) && s.connected, { message: `${this.name} joined ${code}` });
@@ -458,8 +460,9 @@ export class User {
   }
 
   /** Tries to join and returns the outcome without throwing: { joined, error }. */
-  async tryJoinRoom(code, { timeout = 5000 } = {}) {
+  async tryJoinRoom(code, { timeout = 5000, password } = {}) {
     const p = await this.popup();
+    if (password) await p.fill('#room-password-input', password);
     await p.fill('#room-code-input', String(code));
     await p.press('#room-code-input', 'Enter');
     try {

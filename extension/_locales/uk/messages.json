@@ -250,5 +250,50 @@
   },
   "language": {
     "message": "Мова"
+  },
+  "roomPassword": {
+    "message": "Пароль"
+  },
+  "roomPasswordPlaceholder": {
+    "message": "необов'язково"
+  },
+  "roomPasswordHint": {
+    "message": "Під час створення: кімната вимагатиме цей пароль. Під час входу: пароль кімнати, якщо він є."
+  },
+  "roomPasswordOwnerHint": {
+    "message": "Хто приєднається пізніше, має його ввести; учасники, які вже тут, залишаються."
+  },
+  "newPasswordPlaceholder": {
+    "message": "новий"
+  },
+  "setPassword": {
+    "message": "Встановити пароль"
+  },
+  "removePassword": {
+    "message": "Прибрати пароль"
+  },
+  "passwordTooShort": {
+    "message": "Пароль — від 4 до 128 символів"
+  },
+  "passwordSet": {
+    "message": "Пароль встановлено"
+  },
+  "passwordRemoved": {
+    "message": "Пароль прибрано: увійти може будь-хто з кодом"
+  },
+  "roomLocked": {
+    "message": "Кімната з паролем"
+  },
+  "errPasswordRequired": {
+    "message": "Кімната з паролем: введіть його й увійдіть ще раз"
+  },
+  "errWrongPassword": {
+    "message": "Неправильний пароль"
+  },
+  "errTooManyAttempts": {
+    "message": "Забагато невдалих спроб, спробуйте через 5 хвилин"
+  },
+  "errPasswordUnsupported": {
+    "message": "Сервер ще не підтримує паролі: ця кімната ВІДКРИТА"
   }
 }

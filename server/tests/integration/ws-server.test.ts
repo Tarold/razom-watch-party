@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { Writable } from 'node:stream';
+import { pino } from 'pino';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { type App, startApp } from '../../src/app.js';
 import { loadConfig } from '../../src/config.js';
 import { silentLogger } from '../helpers.js';
@@ -455,5 +465,66 @@ describe('WebSocket server', () => {
       roomId,
       isOwner: false,
     });
+  });
+  it('keeps a room password secret: only a hash, never in a message or a log line', async () => {
+    const PASSWORD = 'correct horse battery';
+    const lines: string[] = [];
+    const sink = new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        lines.push(chunk.toString('utf8'));
+        done();
+      },
+    });
+    await app.close();
+    app = await startApp(
+      loadConfig({ PORT: '0', HOST: '127.0.0.1', ROOM_TOKEN_SECRET }),
+      pino({ level: 'trace' }, sink),
+      { graceMsPerSec: GRACE_MS_PER_SEC },
+    );
+
+    const alice = await client('user_1');
+    alice.send({ action: 'create-room', password: PASSWORD });
+    const created = await alice.next('joined');
+    expect(created).toMatchObject({ hasPassword: true });
+    const { roomId } = created;
+
+    const bob = await client('user_2');
+    bob.send({ action: 'join-room', roomId });
+    expect(await bob.next('error')).toMatchObject({ code: 'passwordRequired' });
+    bob.send({ action: 'join-room', roomId, password: 'wrong guess' });
+    expect(await bob.next('error')).toMatchObject({ code: 'wrongPassword' });
+    bob.send({ action: 'join-room', roomId, password: PASSWORD });
+    const joined = await bob.next('joined');
+    expect(joined).toMatchObject({ roomId, hasPassword: true });
+    await bob.close();
+
+    // Back later on a new socket: the access token, not the password.
+    const again = await client('user_2');
+    again.send({
+      action: 'join-room',
+      roomId,
+      accessToken: joined.accessToken,
+    });
+    expect(await again.next('joined')).toMatchObject({ roomId });
+
+    // The owner opens the room.
+    alice.send({ action: 'set-password', roomId, payload: { password: null } });
+    await vi.waitFor(() => {
+      expect(
+        alice.received.some(
+          (m) => m.action === 'room-meta-update' && !m.hasPassword,
+        ),
+      ).toBe(true);
+    });
+    const carol = await client('user_3');
+    carol.send({ action: 'join-room', roomId });
+    expect(await carol.next('joined')).toMatchObject({ hasPassword: false });
+
+    const everything = [
+      ...lines,
+      ...[alice, bob, again, carol].map((c) => JSON.stringify(c.received)),
+    ].join('\n');
+    expect(everything).not.toContain(PASSWORD);
+    expect(lines.join('')).toContain('Wrong room password');
   });
 });
