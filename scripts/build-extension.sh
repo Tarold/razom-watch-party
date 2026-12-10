@@ -8,6 +8,11 @@ if [[ ! "$url" =~ ^wss?://[^[:space:]\'\"]+$ ]]; then
   echo "Usage: $0 wss://your-service.onrender.com" >&2
   exit 1
 fi
+# Unencrypted ws:// shows everyone's videos and room codes to the network: local testing only.
+if [[ "$url" == ws://* && ! "$url" =~ ^ws://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$) ]]; then
+  echo "Refusing $url: a deployed server must use wss:// (ws:// is allowed for localhost only)" >&2
+  exit 1
+fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/dist"

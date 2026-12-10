@@ -189,3 +189,34 @@ test('t uses the language picked in the popup, then falls back to the browser', 
   assert.equal(shared.t('hello'), 'hello');
   assert.equal(shared.uiLanguage(), 'en');
 });
+
+test('isWebUrl and safeVideo let only http(s) pages be opened for the room', () => {
+  assert.equal(shared.isWebUrl('https://site.ua/ep/1'), true);
+  assert.equal(shared.isWebUrl('http://site.ua/'), true);
+  for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,x', 'chrome://settings', '', null, 'x']) {
+    assert.equal(shared.isWebUrl(bad), false, String(bad));
+  }
+  assert.equal(shared.safeVideo({ pageUrl: 'javascript:alert(1)' }), null);
+  assert.equal(shared.safeVideo(null), null);
+  assert.deepEqual(shared.safeVideo({ pageUrl: 'https://a.ua/', frameUrl: 'javascript:x' }), {
+    pageUrl: 'https://a.ua/',
+    frameUrl: null,
+  });
+  const ok = { pageUrl: 'https://a.ua/', frameUrl: 'https://player.ua/e/1' };
+  assert.equal(shared.safeVideo(ok), ok);
+});
+
+test('sameSite: the next episode opens by itself, another site is asked first', () => {
+  assert.equal(shared.sameSite('https://www.site.ua/ep/1', 'https://site.ua/ep/2'), true);
+  assert.equal(shared.sameSite('https://site.ua/ep/1', 'https://site.ua.evil.com/login'), false);
+  assert.equal(shared.sameSite('https://site.ua/ep/1', 'https://evil.com/'), false);
+  assert.equal(shared.sameSite(undefined, 'https://site.ua/'), false);
+});
+
+test('videoLabel always shows the site, not only the title the room sent', () => {
+  assert.equal(
+    shared.videoLabel({ pageUrl: 'https://www.evil.com/x', title: 'YouTube — Login' }),
+    'YouTube — Login — evil.com',
+  );
+  assert.equal(shared.videoLabel({ pageUrl: 'https://site.ua/x' }), 'site.ua');
+});

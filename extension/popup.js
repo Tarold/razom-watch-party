@@ -130,7 +130,7 @@ function updateUI() {
 
       show($('offer'), Boolean(data.offerVideo));
       if (data.offerVideo) {
-        $('offer-title').textContent = data.offerVideo.title || data.offerVideo.pageUrl;
+        $('offer-title').textContent = RazomShared.videoLabel(data.offerVideo);
       }
 
       $('sync-tab-label').textContent = data.videoAttached

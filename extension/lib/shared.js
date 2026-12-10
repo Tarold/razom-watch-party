@@ -111,6 +111,53 @@
     }
   }
 
+  /** An http(s) page: the only kind the room may open (never javascript:, file:, chrome:, data:). */
+  function isWebUrl(url) {
+    if (typeof url !== 'string') return false;
+    try {
+      const { protocol } = new URL(url);
+      return protocol === 'https:' || protocol === 'http:';
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /**
+   * A video the server sent, fit to act on: its page is a web page (else null) and so is its
+   * player frame (else the frame is dropped). The server, or whoever took it over, is not trusted.
+   */
+  function safeVideo(video) {
+    if (!video || typeof video !== 'object' || !isWebUrl(video.pageUrl)) return null;
+    if (video.frameUrl && !isWebUrl(video.frameUrl)) return { ...video, frameUrl: null };
+    return video;
+  }
+
+  /** The site a URL is on, for showing and comparing: the host without a leading www. */
+  function siteOf(url) {
+    try {
+      return new URL(url).hostname.replace(/^www\./, '') || null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  /**
+   * Whether the room may take us from `from` to `to` without asking: only within one site
+   * (the next episode). Another site is asked first, so a member, or a server that was taken
+   * over, cannot silently send everyone to a look-alike login page.
+   */
+  function sameSite(from, to) {
+    const a = siteOf(from);
+    return Boolean(a) && a === siteOf(to);
+  }
+
+  /** "Title — site.com": the site is always shown, since the title comes from the room. */
+  function videoLabel(video) {
+    if (!video) return '';
+    const site = siteOf(video.pageUrl) || video.pageUrl;
+    return video.title ? `${video.title} — ${site}` : site;
+  }
+
   /** Session tokens in media paths (e.g. /hls/AamXi3eRkuBdhA79BA==/) differ between viewers. */
   function isTokenSegment(segment) {
     if (segment.length < 12 || /[_.\-]/.test(segment)) return false;
@@ -569,6 +616,11 @@
     languageReady,
     pageKey,
     stripUrl,
+    isWebUrl,
+    safeVideo,
+    siteOf,
+    sameSite,
+    videoLabel,
     isTokenSegment,
     mediaUrlKey,
     sameVideo,

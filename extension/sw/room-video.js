@@ -142,6 +142,14 @@ function pageKey(url) {
   return RazomShared.pageKey(url) || url;
 }
 
+/**
+ * The URL a new room starts with: a web page only (not chrome://newtab), as pageKey, so the
+ * server never gets the position, tracking parameters or #fragment. Null if none.
+ */
+function roomPageUrl(url) {
+  return isWebUrl(url) ? RazomShared.pageKey(url) : null;
+}
+
 /** The frame's description plus what only the tab knows: page URL and title. */
 function withPage(info, sender) {
   return {
@@ -242,8 +250,12 @@ async function onLocalVideo(sender, info, status, explicit) {
   });
 }
 
-/** The room moved to another video (or we just joined): follow it per the user's settings. */
-function onRoomVideoChanged({ joining }) {
+/**
+ * The room moved to another video (or we just joined): follow it per the user's settings.
+ * `previous` is the room's video before: a move to another site is offered, never opened
+ * by itself.
+ */
+function onRoomVideoChanged({ joining, previous }) {
   if (syncFrame && localVideo && sameVideo(localVideo, roomVideo)) {
     if (suspended) setSuspended(false);
     return;
@@ -257,7 +269,12 @@ function onRoomVideoChanged({ joining }) {
     if (!roomVideo) return;
     if (syncFrame && localVideo && sameVideo(localVideo, roomVideo)) return;
     const prefs = await getPrefs();
-    const auto = joining ? prefs.autoOpenOnJoin : prefs.autoOpenOnChange;
+    // On join the user just chose this room. Afterwards, only the next video on the site we
+    // are on opens by itself.
+    const from = (localVideo && localVideo.pageUrl) || (previous && previous.pageUrl);
+    const auto = joining
+      ? prefs.autoOpenOnJoin
+      : prefs.autoOpenOnChange && sameSite(from, roomVideo.pageUrl);
     if (auto) {
       openRoomVideo(roomVideo, prefs.replaceTab);
     } else {
@@ -265,7 +282,7 @@ function onRoomVideoChanged({ joining }) {
       if (syncFrame) {
         sendToFrame(syncFrame.tabId, 0, {
           action: 'banner',
-          text: t('bannerRoomWatching', roomVideo.title || roomVideo.pageUrl),
+          text: t('bannerRoomWatching', videoLabel(roomVideo)),
           buttons: [
             { choice: 'here', label: t('btnOpenHere') },
             { choice: 'new', label: t('btnNewTab') },
@@ -309,7 +326,7 @@ async function newTabPlace() {
  * attached (onVideoPresent); a player in an iframe is pointed at the room's episode.
  */
 async function openRoomVideo(video, replace) {
-  if (!video) return;
+  if (!video || !isWebUrl(video.pageUrl)) return;
   setOffer(null);
   let tab = null;
   if (replace) {

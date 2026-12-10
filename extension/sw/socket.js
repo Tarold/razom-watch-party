@@ -244,14 +244,14 @@ function connect(roomId, actionType, resume = false, withRestore = resume) {
           if (res.syncedTabId) {
             // A tab is already synced: share its URL
             chrome.tabs.get(res.syncedTabId, (tab) => {
-              if (tab) {
-                msg.payload = { url: tab.url };
-              }
+              const url = tab && roomPageUrl(tab.url);
+              if (url) msg.payload = { url };
               send(msg);
             });
           } else {
             chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-              if (tabs[0]) msg.payload = { url: tabs[0].url };
+              const url = tabs[0] && roomPageUrl(tabs[0].url);
+              if (url) msg.payload = { url };
               send(msg);
             });
           }
@@ -512,7 +512,9 @@ function handleServerMessage(data, resume, userId) {
       // The video kept playing on its own while we were away: the next state shows how far off.
       resyncPending = resume;
       setConnectionLost(false);
-      if (data.video) setRoomVideo(data.video);
+      // Only a web page is ever opened for the room, whatever the server sends.
+      const joinedVideo = safeVideo(data.video);
+      if (joinedVideo) setRoomVideo(joinedVideo);
       if (!resume && lastConnectAction === 'join-room' && roomVideo) {
         onRoomVideoChanged({ joining: true });
       }
@@ -548,14 +550,17 @@ function handleServerMessage(data, resume, userId) {
       // The room's state after the server refused our offline action: it moved on.
       const refusedOffline = offlineActionRefused;
       offlineActionRefused = false;
-      if (data.video && !sameVideo(data.video, roomVideo)) {
-        setRoomVideo(data.video);
-        onRoomVideoChanged({ joining: false });
-      } else if (data.video) {
-        setRoomVideo({ ...roomVideo, ...data.video });
+      const video = safeVideo(data.video);
+      if (video && !sameVideo(video, roomVideo)) {
+        const previous = roomVideo;
+        setRoomVideo(video);
+        onRoomVideoChanged({ joining: false, previous });
+      } else if (video) {
+        const previous = roomVideo;
+        setRoomVideo({ ...roomVideo, ...video });
         // The room now names the exact episode: ours may have matched only by page.
         if (syncFrame && localVideo && !sameVideo(localVideo, roomVideo)) {
-          onRoomVideoChanged({ joining: false });
+          onRoomVideoChanged({ joining: false, previous });
         }
       }
       const handled = ++syncVideosHandled;

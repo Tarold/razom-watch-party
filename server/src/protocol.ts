@@ -12,6 +12,33 @@ export const userIdSchema = z.string().min(1).max(MAX_ID_LENGTH);
 const roomIdSchema = z.string().min(1).max(MAX_ID_LENGTH);
 const urlSchema = z.string().min(1).max(MAX_URL_LENGTH);
 
+/** An http(s) URL: the room never carries javascript:, file:, data: or chrome: pages. */
+export function isWebUrl(url: string): boolean {
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'https:' || protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/** A page members' browsers will open: refused unless it is a web page. */
+const webUrlSchema = urlSchema.refine(isWebUrl, {
+  message: 'Expected an http(s) URL',
+});
+
+/**
+ * `schema`'s value, or undefined when it does not fit: for what a client only remembers (a
+ * room's start page, its video at a reconnect), where older extensions may hold a non-web page
+ * such as chrome://newtab. Dropping it keeps them in their room; nobody is sent there.
+ */
+function dropUnless<T extends z.ZodType>(schema: T) {
+  return z.unknown().transform((value): z.output<T> | undefined => {
+    const result = schema.safeParse(value);
+    return result.success ? result.data : undefined;
+  });
+}
+
 export const playerStateSchema = z.object({
   playerStatus: z.string().min(1).max(32), // 'INIT' | 'PAUSE' | 'PLAYING'
   second: z.number().nonnegative(),
@@ -63,7 +90,7 @@ export const settingsPatchSchema = z.object({
  * so the player frame and the media file identify it; any of them may be missing.
  */
 export const videoInfoSchema = z.object({
-  pageUrl: urlSchema,
+  pageUrl: webUrlSchema,
   frameUrl: urlSchema.nullish(),
   mediaKey: urlSchema.nullish(),
   title: z.string().max(300).nullish(),
@@ -78,8 +105,8 @@ export const roomRestoreSchema = z.object({
   ownerId: userIdSchema.optional(),
   hosts: z.array(userIdSchema).max(100).optional(),
   settings: settingsPatchSchema.optional(),
-  videoUrl: urlSchema.nullish(),
-  video: videoInfoSchema.nullish(),
+  videoUrl: dropUnless(webUrlSchema).optional(),
+  video: dropUnless(videoInfoSchema).optional(),
   playerState: playerStateSchema.optional(),
   /**
    * The last `roomToken` the server sent (newer clients). It proves `ownerId`/`hosts`, so a
@@ -105,7 +132,7 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
     ...base,
     action: z.literal('create-room'),
     roomId: z.unknown().optional(), // the extension sends `roomId: undefined`
-    payload: z.object({ url: urlSchema.optional() }).nullish(),
+    payload: z.object({ url: dropUnless(webUrlSchema).optional() }).nullish(),
     displayName: displayNameSchema,
   }),
   z.object({
@@ -133,7 +160,7 @@ export const clientMessageSchema = z.discriminatedUnion('action', [
     roomId: roomIdSchema,
     payload: z.object({
       playerState: playerStateSchema.optional(),
-      videoUrl: urlSchema.optional(),
+      videoUrl: webUrlSchema.optional(),
       video: videoInfoSchema.optional(),
       /** The room's playback version the sender had seen when it acted (newer clients). */
       baseVersion: playbackVersionSchema.optional(),

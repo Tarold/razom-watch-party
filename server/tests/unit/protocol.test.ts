@@ -23,6 +23,61 @@ describe('parseClientMessage', () => {
     });
   });
 
+  it('only lets a web page be the video members will open', () => {
+    const update = (video: unknown, videoUrl?: unknown) =>
+      parseClientMessage(
+        JSON.stringify({
+          action: 'video-update',
+          userId: 'user_1',
+          roomId: 'r',
+          payload: { video, videoUrl },
+        }),
+      ).ok;
+    expect(update({ pageUrl: 'https://site.ua/ep/1' })).toBe(true);
+    expect(update({ pageUrl: 'http://site.ua/ep/1' })).toBe(true);
+    for (const bad of [
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'data:text/html,<b>hi</b>',
+      'chrome://settings',
+      'not a url',
+    ]) {
+      expect(update({ pageUrl: bad })).toBe(false);
+      expect(update({ pageUrl: 'https://site.ua/' }, bad)).toBe(false);
+    }
+  });
+
+  it('drops a non-web page from create-room and from a restore instead of refusing', () => {
+    const created = parseClientMessage(
+      JSON.stringify({
+        action: 'create-room',
+        userId: 'user_1',
+        payload: { url: 'chrome://newtab/' },
+      }),
+    );
+    expect(
+      created.ok &&
+        created.message.action === 'create-room' &&
+        created.message.payload?.url,
+    ).toBe(undefined);
+    const joined = parseClientMessage(
+      JSON.stringify({
+        action: 'join-room',
+        userId: 'user_1',
+        roomId: 'r',
+        restore: {
+          videoUrl: 'chrome://newtab/',
+          video: { pageUrl: 'chrome://newtab/' },
+        },
+      }),
+    );
+    expect(joined.ok).toBe(true);
+    if (joined.ok && joined.message.action === 'join-room') {
+      expect(joined.message.restore?.videoUrl).toBeUndefined();
+      expect(joined.message.restore?.video).toBeUndefined();
+    }
+  });
+
   it('trims a display name, drops a blank one and caps its length', () => {
     const join = (displayName: unknown) =>
       parseClientMessage(
