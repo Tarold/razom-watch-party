@@ -160,3 +160,22 @@ test('every error text key exists in both locales', () => {
     for (const key of ['connFailed', 'cantReconnect']) assert.ok(messages[key], `${loc}: ${key}`);
   }
 });
+
+test('pendingJoinNotice: connecting first, then "the server is starting up"', () => {
+  const { pendingJoinNotice, SERVER_SLOW_MS, FRESH_JOIN_GIVE_UP_MS } = require(
+    path.join(__dirname, '../../extension/lib/shared.js'),
+  );
+  const at = 1_000_000;
+  const pending = { action: 'create-room', at };
+  assert.equal(pendingJoinNotice(null, at), 'none');
+  assert.equal(pendingJoinNotice(pending, at), 'connecting');
+  assert.equal(pendingJoinNotice(pending, at + SERVER_SLOW_MS - 1), 'connecting');
+  assert.equal(pendingJoinNotice(pending, at + SERVER_SLOW_MS), 'starting');
+  assert.equal(pendingJoinNotice(pending, at + FRESH_JOIN_GIVE_UP_MS), 'starting');
+  // Left over from a stopped worker: says nothing.
+  assert.equal(pendingJoinNotice(pending, at + FRESH_JOIN_GIVE_UP_MS + 60000), 'none');
+});
+
+test('errorTextKey: serverUnavailable has its own text', () => {
+  assert.equal(errorTextKey({ code: 'serverUnavailable', message: '' }), 'errServerUnavailable');
+});

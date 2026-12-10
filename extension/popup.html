@@ -129,6 +129,14 @@
       .note:empty {
         display: none;
       }
+      /* The server is waking up: the user must wait, so it stands out. */
+      .send:disabled {
+        cursor: wait;
+        opacity: 0.6;
+      }
+      .note.notice-wait {
+        color: var(--warn);
+      }
       .code-input {
         width: 62px;
         padding: 4px;

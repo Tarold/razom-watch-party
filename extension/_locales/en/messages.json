@@ -310,5 +310,17 @@
   },
   "errPasswordUnsupported": {
     "message": "The server does not support passwords yet: this room is OPEN"
+  },
+  "connectingServer": {
+    "message": "Connecting to the server…"
+  },
+  "serverStartingCreate": {
+    "message": "⏳ The server is starting up — this can take up to a minute. Please wait: the room will be created on its own."
+  },
+  "serverStartingJoin": {
+    "message": "⏳ The server is starting up — this can take up to a minute. Please wait: you will join the room on your own."
+  },
+  "errServerUnavailable": {
+    "message": "The server is not responding. Try again in a minute"
   }
 }

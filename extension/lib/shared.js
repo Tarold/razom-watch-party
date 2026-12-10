@@ -263,6 +263,24 @@
       : 'ignore';
   }
 
+  /** After this long without an answer, a create or join says the server may be waking up. */
+  const SERVER_SLOW_MS = 3000;
+  /** A create or join whose socket keeps failing is retried this long (Render wakes in ~1 min). */
+  const FRESH_JOIN_GIVE_UP_MS = 120000;
+
+  /**
+   * What the popup says about a create or join still waiting for the server (`pendingJoin`
+   * from storage: { action, at }): 'none', 'connecting', or 'starting' (slow: the free server
+   * is probably waking up). A record older than the retry window is left over from a stopped
+   * service worker and says nothing.
+   */
+  function pendingJoinNotice(pending, now) {
+    if (!pending || typeof pending.at !== 'number') return 'none';
+    const elapsed = now - pending.at;
+    if (elapsed < 0 || elapsed > FRESH_JOIN_GIVE_UP_MS + 10000) return 'none';
+    return elapsed < SERVER_SLOW_MS ? 'connecting' : 'starting';
+  }
+
   /** Server errors as locale keys: by code first (newer servers), then by the English text. */
   const ERROR_TEXT_KEYS = {
     roomNotFound: 'errRoomNotFound',
@@ -275,6 +293,8 @@
     wrongPassword: 'errWrongPassword',
     tooManyAttempts: 'errTooManyAttempts',
     passwordUnsupported: 'errPasswordUnsupported',
+    // Ours, not the server's: a create or join that got no server within FRESH_JOIN_GIVE_UP_MS.
+    serverUnavailable: 'errServerUnavailable',
   };
   const ERROR_MESSAGE_KEYS = {
     'Room not found': 'errRoomNotFound',
@@ -729,6 +749,9 @@
     joinErrorOutcome,
     errorTextKey,
     errorText,
+    SERVER_SLOW_MS,
+    FRESH_JOIN_GIVE_UP_MS,
+    pendingJoinNotice,
     secondsUntil,
     resyncJumpLabel,
     seekIsEcho,

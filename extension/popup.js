@@ -75,6 +75,7 @@ function updateUI() {
       'lastError',
       'lastRoom',
       'connectionFailed',
+      'pendingJoin',
     ],
     (data) => {
       renderPrefs(data.prefs);
@@ -89,6 +90,7 @@ function updateUI() {
       if (err && !(failed && failed.code === err.code)) {
         $(inRoom ? 'sync-tab-result' : 'join-result').textContent = errorText(err);
       }
+      if (!inRoom) renderPendingJoin(data.pendingJoin, err);
       show($('rejoin'), Boolean(last));
       if (last) {
         $('rejoin-text').textContent = t('rejoinRoom', last.roomId);
@@ -164,6 +166,39 @@ function updateUI() {
       }
     },
   );
+}
+
+/**
+ * A create or join still waiting for the server: "connecting…", and after a few seconds that
+ * the (free, sleeping) server is starting up and the room will come by itself. Create and join
+ * are off meanwhile, so a second click does not start another one.
+ */
+let pendingNoticeShown = false;
+let pendingNoticeTimer = null;
+function renderPendingJoin(pending, err) {
+  const notice = RazomShared.pendingJoinNotice(pending, Date.now());
+  const busy = notice !== 'none';
+  $('btn-create').disabled = busy;
+  $('btn-join-action').disabled = busy;
+  $('btn-rejoin').disabled = busy;
+  const result = $('join-result');
+  result.classList.toggle('notice-wait', notice === 'starting');
+  if (notice === 'connecting') {
+    result.textContent = t('connectingServer');
+    // Turn into "the server is starting up" when it is due, without waiting for storage.
+    clearTimeout(pendingNoticeTimer);
+    pendingNoticeTimer = setTimeout(
+      updateUI,
+      pending.at + RazomShared.SERVER_SLOW_MS - Date.now() + 50,
+    );
+  } else if (notice === 'starting') {
+    result.textContent = t(
+      pending.action === 'create-room' ? 'serverStartingCreate' : 'serverStartingJoin',
+    );
+  } else if (pendingNoticeShown && !err) {
+    result.textContent = ''; // done (or a leftover): an error, if any, is already shown
+  }
+  pendingNoticeShown = busy;
 }
 
 /**

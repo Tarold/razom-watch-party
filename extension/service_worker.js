@@ -28,6 +28,8 @@ const ready = (async () => {
       'syncGroups',
       'offerVideo',
     ]);
+    // A create or join of a stopped worker died with it: the popup must not keep saying "wait".
+    await chrome.storage.local.remove('pendingJoin');
     const session = await chrome.storage.session.get('offlineAction');
     offlineAction = session.offlineAction || null;
     if (res.clock && typeof res.clock.offset === 'number') clockOffset = res.clock.offset;

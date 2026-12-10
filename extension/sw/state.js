@@ -79,6 +79,8 @@ let ackTracker = null;
 let serverAcks = false;
 /** A fresh (not resume) join is under way: our player's actions now are about the old room. */
 let freshJoinPending = false;
+/** When the popup's create or join began (0: none): its retries stop FRESH_JOIN_GIVE_UP_MS later. */
+let freshJoinStartedAt = 0;
 /**
  * The newest room playback version received: the `baseVersion` of a video-update whose player
  * did not say which state it had applied.
