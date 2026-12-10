@@ -247,5 +247,8 @@
   },
   "waitingSomeone": {
     "message": "когось"
+  },
+  "language": {
+    "message": "Мова"
   }
 }

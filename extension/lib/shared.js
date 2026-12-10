@@ -1,6 +1,7 @@
 /**
  * Pure helpers shared by the service worker (importScripts), the content script (listed before
- * content.js in manifest.json) and the Node tests (require). No chrome.* APIs except in t().
+ * content.js in manifest.json) and the Node tests (require). No chrome.* APIs except for texts
+ * (t() and the language picked in the popup).
  * sameVideo must match server/src/domain/room.ts.
  */
 (function (root) {
@@ -11,14 +12,77 @@
   const VOLATILE_PARAMS =
     /^(t|start|time_continue|si|feature|pp|ab_channel|index|list|fbclid|gclid|utm_.*)$/;
 
-  /** Text in the browser's language (_locales/uk or en). */
+  /** Languages the popup's toggle offers; each has a _locales folder. */
+  const UI_LANGUAGES = ['en', 'uk'];
+
+  /**
+   * The language picked in the popup: { lang, messages: { key: text } }, kept in
+   * chrome.storage.local as `uiLanguage` / `uiMessages` (chrome.i18n cannot switch at runtime).
+   * Null: the browser's language.
+   */
+  let picked = null;
+
+  /** `$1`..`$9` in `text` replaced by `subs`, as chrome.i18n does. */
+  function substitute(text, subs) {
+    return text.replace(/\$(\d)/g, (m, n) => (subs[n - 1] != null ? String(subs[n - 1]) : ''));
+  }
+
+  /** Text in the picked language, else the browser's (_locales/uk or en). */
   function t(key, ...subs) {
+    if (picked && typeof picked.messages[key] === 'string') {
+      return substitute(picked.messages[key], subs);
+    }
     try {
       return chrome.i18n.getMessage(key, subs) || key;
     } catch (err) {
       return key; // the extension was reloaded under this page
     }
   }
+
+  /** The language texts are shown in: the picked one, else the browser's if we have it. */
+  function uiLanguage() {
+    if (picked) return picked.lang;
+    let browser = '';
+    try {
+      browser = chrome.i18n.getUILanguage().toLowerCase();
+    } catch (err) {}
+    return UI_LANGUAGES.find((lang) => browser.startsWith(lang)) || 'en';
+  }
+
+  /** Takes a picked language from storage values; returns whether it changed. */
+  function takeLanguage(lang, messages) {
+    const next = UI_LANGUAGES.includes(lang) && messages && typeof messages === 'object'
+      ? { lang, messages }
+      : null;
+    const changed = (picked && picked.lang) !== (next && next.lang);
+    picked = next;
+    return changed;
+  }
+
+  /** Language-change listeners (popup re-renders, the service worker renames its menu). */
+  const languageListeners = [];
+  function onLanguageChange(fn) {
+    languageListeners.push(fn);
+  }
+
+  /** Resolves once the picked language is loaded from storage (at once outside the extension). */
+  const languageReady = new Promise((resolve) => {
+    try {
+      chrome.storage.local.get(['uiLanguage', 'uiMessages'], (res) => {
+        if (res) takeLanguage(res.uiLanguage, res.uiMessages);
+        resolve();
+      });
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local' || !('uiLanguage' in changes || 'uiMessages' in changes)) return;
+        chrome.storage.local.get(['uiLanguage', 'uiMessages'], (res) => {
+          takeLanguage(res.uiLanguage, res.uiMessages);
+          for (const fn of languageListeners) fn(uiLanguage());
+        });
+      });
+    } catch (err) {
+      resolve(); // Node tests, or the extension was reloaded under this page
+    }
+  });
 
   /**
    * A page URL that still tells videos apart (YouTube's ?v=) but ignores position/tracking.
@@ -498,6 +562,11 @@
     shouldResume,
     VOLATILE_PARAMS,
     t,
+    UI_LANGUAGES,
+    uiLanguage,
+    takeLanguage,
+    onLanguageChange,
+    languageReady,
     pageKey,
     stripUrl,
     isTokenSegment,

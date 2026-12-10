@@ -179,3 +179,13 @@ test('createBufferingReporter reports only stalls longer than the delay, and the
   assert.deepEqual(reports, [true, false]);
   assert.equal(reporter.reported, false);
 });
+
+test('t uses the language picked in the popup, then falls back to the browser', () => {
+  assert.equal(shared.takeLanguage('uk', { hello: 'Привіт, $1! $2' }), true);
+  assert.equal(shared.uiLanguage(), 'uk');
+  assert.equal(shared.t('hello', 'Оля'), 'Привіт, Оля! ');
+  assert.equal(shared.t('missingKey'), 'missingKey'); // no chrome.i18n in Node
+  assert.equal(shared.takeLanguage('fr', { hello: 'Salut' }), true); // not offered: browser's
+  assert.equal(shared.t('hello'), 'hello');
+  assert.equal(shared.uiLanguage(), 'en');
+});

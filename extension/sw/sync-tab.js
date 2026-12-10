@@ -10,6 +10,16 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
+// The popup's language toggle renames the menu item; a worker woken later reads the picked
+// language from storage, while onInstalled may have run with the browser's.
+function renameMenu() {
+  chrome.contextMenus.update('sync-video-action', { title: t('menuSyncVideo') }, () => {
+    void chrome.runtime.lastError; // not created yet
+  });
+}
+RazomShared.onLanguageChange(renameMenu);
+RazomShared.languageReady.then(renameMenu);
+
 /**
  * Content scripts only load into pages opened after the extension was installed or reloaded;
  * inject into the tab's frames now (content.js ignores a second injection).

@@ -1,13 +1,42 @@
 const $ = (id) => document.getElementById(id);
-const t = (key, ...subs) => chrome.i18n.getMessage(key, subs) || key;
+/** Texts and server errors in the picked or the browser's language (lib/shared.js). */
+const { t, errorText, uiLanguage } = RazomShared;
 
 // Static texts: data-i18n fills the text, data-i18n-title the tooltip.
-document.documentElement.lang = chrome.i18n.getUILanguage();
-for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
-for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
+function applyTexts() {
+  const lang = uiLanguage();
+  document.documentElement.lang = lang;
+  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+  for (const el of document.querySelectorAll('[data-i18n-title]')) {
+    el.title = t(el.dataset.i18nTitle);
+  }
+  for (const b of document.querySelectorAll('.lang-toggle button')) {
+    b.classList.toggle('on', b.dataset.lang === lang);
+  }
+}
+applyTexts();
+RazomShared.languageReady.then(() => {
+  applyTexts();
+  updateUI();
+});
+RazomShared.onLanguageChange(() => {
+  applyTexts();
+  updateUI();
+});
 
-/** Server errors in the user's language (lib/shared.js). */
-const { errorText } = RazomShared;
+// The language toggle: its messages.json goes to storage, where every script reads it.
+for (const toggle of document.querySelectorAll('.lang-toggle')) {
+  toggle.addEventListener('click', async (e) => {
+    const button = e.target.closest('button');
+    if (!button || button.dataset.lang === uiLanguage()) return;
+    const lang = button.dataset.lang;
+    const res = await fetch(chrome.runtime.getURL(`_locales/${lang}/messages.json`));
+    const raw = await res.json();
+    const messages = {};
+    for (const [key, entry] of Object.entries(raw)) messages[key] = entry.message;
+    chrome.storage.local.set({ uiLanguage: lang, uiMessages: messages });
+  });
+}
 
 document.getElementById('version').textContent = chrome.runtime.getManifest().version;
 
@@ -58,8 +87,7 @@ function updateUI() {
       }
       show($('rejoin'), Boolean(last));
       if (last) {
-        const label = last.roomName ? `${last.roomId} ${last.roomName}` : last.roomId;
-        $('rejoin-text').textContent = t('rejoinRoom', label);
+        $('rejoin-text').textContent = t('rejoinRoom', last.roomId);
       }
       show($('rejoin-reason'), Boolean(failed));
       if (failed) $('rejoin-reason').textContent = t('cantReconnect', errorText(failed));
@@ -69,7 +97,6 @@ function updateUI() {
       if (!inRoom) return;
 
       $('display-room-id').textContent = data.roomId;
-      $('display-room-emoji').textContent = data.roomName || '';
 
       // Server
       const ping = data.clock && data.clock.rtt;
