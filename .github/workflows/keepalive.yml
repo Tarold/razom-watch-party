@@ -1,0 +1,68 @@
+name: Server keep-alive and uptime
+
+# Two jobs in one: a request every ~10 minutes keeps the free Render instance from spinning
+# down (it sleeps after 15 minutes without traffic), and a run that cannot get a healthy
+# answer fails, so GitHub emails whoever last edited this schedule.
+#
+# Scheduled runs only start from the default branch (master), and GitHub may delay them by
+# several minutes under load. GitHub turns a schedule off after 60 days without activity in
+# the repository; the weekly `renew` job re-enables this workflow through the API, which
+# counts as activity, so that never happens (no commits needed).
+#
+# The address can be changed without a commit: Settings → Secrets and variables → Actions →
+# Variables → HEALTH_URL.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+    - cron: '17 4 * * 1' # weekly: renew the schedule (see the `renew` job)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HEALTH_URL: ${{ vars.HEALTH_URL || 'https://syncplayer-10aw.onrender.com/health' }}
+    steps:
+      - name: GET /health
+        run: |
+          # A sleeping instance takes up to a minute to wake: keep trying for about 3 minutes.
+          for attempt in 1 2 3 4 5 6; do
+            started=$(date +%s)
+            code=$(curl -sS -o body.json -w '%{http_code}' --max-time 60 "$HEALTH_URL") || code=000
+            took=$(( $(date +%s) - started ))
+            body=$(cat body.json 2>/dev/null || true)
+            echo "attempt $attempt: HTTP $code in ${took}s: $body"
+            if [ "$code" = 200 ] && echo "$body" | grep -q '"status":"ok"'; then
+              echo "### ✅ Server healthy" >> "$GITHUB_STEP_SUMMARY"
+              echo "HTTP $code in ${took}s (attempt $attempt): \`$body\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "### ❌ Server down" >> "$GITHUB_STEP_SUMMARY"
+          echo "No healthy answer from $HEALTH_URL after 6 attempts. Last: HTTP $code \`$body\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Server is not healthy: $HEALTH_URL (last HTTP $code)"
+          exit 1
+
+  renew:
+    # Only the weekly schedule (and manual runs, to test it).
+    if: github.event.schedule == '17 4 * * 1' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable"
+          echo "Schedule renewed for another 60 days."
