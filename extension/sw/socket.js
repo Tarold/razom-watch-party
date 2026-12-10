@@ -178,8 +178,9 @@ function buildRestore(cb) {
  * Opens a socket and sends create-room / join-room. `resume` means we are reconnecting to a
  * room we were already in: the server may have restarted, so we send what we know about it.
  * `withRestore` sends that too on a fresh join (rejoining the last room from the popup).
+ * `retry` is a fresh join tried again because the server did not answer (still waking up).
  */
-function connect(roomId, actionType, resume = false, withRestore = resume) {
+function connect(roomId, actionType, resume = false, withRestore = resume, retry = false) {
   lastConnectAction = actionType;
   joinPending = true;
   dropSocket();
@@ -210,6 +211,11 @@ function connect(roomId, actionType, resume = false, withRestore = resume) {
     setConnectionLost(false);
     // A join or create by hand: the reason we last gave up on reconnecting is old news.
     chrome.storage.local.set({ connectionFailed: null });
+    // The popup says "connecting…", then "the server is starting up" until joined or refused.
+    if (!retry) {
+      freshJoinStartedAt = Date.now();
+      chrome.storage.local.set({ pendingJoin: { action: actionType, at: freshJoinStartedAt } });
+    }
   }
   startKeepAlive();
   const generation = ++connectGeneration;
@@ -302,12 +308,47 @@ function connect(roomId, actionType, resume = false, withRestore = resume) {
       hideAckWarning();
       // A fresh join cut short: the reconnect resumes the room we are still in (storage has
       // its roomId), and our player's actions until then are queued for it as usual.
+      const wasFresh = freshJoinPending;
       freshJoinPending = false;
-      scheduleReconnect();
+      if (wasFresh) retryFreshJoin(roomId, actionType, withRestore);
+      else scheduleReconnect();
     };
   }, (err) => {
     started(); // nothing will reconnect but the alarm (reconnectNow)
     console.log('Connect failed:', err.message);
+  });
+}
+
+/**
+ * The socket of a create or join from the popup closed before `joined`. In no room: the free
+ * server is most likely still waking up (or refused the handshake meanwhile), so try again
+ * until FRESH_JOIN_GIVE_UP_MS, then say it is unavailable. In a room: resume that one.
+ */
+function retryFreshJoin(roomId, actionType, withRestore) {
+  const generation = connectGeneration;
+  chrome.storage.local.get('roomId', (res) => {
+    if (generation !== connectGeneration) return;
+    if (res.roomId) {
+      chrome.storage.local.set({ pendingJoin: null });
+      scheduleReconnect();
+      return;
+    }
+    if (Date.now() - freshJoinStartedAt >= RazomShared.FRESH_JOIN_GIVE_UP_MS) {
+      joinPending = false;
+      joinPassword = null;
+      stopKeepAlive();
+      chrome.storage.local.set({
+        pendingJoin: null,
+        lastError: { message: '', code: 'serverUnavailable', at: Date.now() },
+      });
+      return;
+    }
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (generation !== connectGeneration) return;
+      connect(roomId, actionType, false, withRestore, true);
+    }, 3000);
   });
 }
 
@@ -410,6 +451,7 @@ function endRoom(syncedTabId) {
     reconnectAt: null,
     waiting: null,
     buffering: null,
+    pendingJoin: null,
   });
   setConnectionLost(false);
 }
@@ -521,6 +563,7 @@ function handleServerMessage(data, resume, userId) {
         reconnecting: false,
         reconnectAt: null,
         lastRoom: null, // rejoined, or in another room now: no more "Rejoin room …?"
+        pendingJoin: null, // the popup's "the server is starting up" is over
         connectionFailed: null,
         waiting: null, // the server says again if the room waits for someone
         buffering: null, // ...and who is buffering (member-buffering, right after this)
@@ -798,6 +841,7 @@ function handleServerMessage(data, resume, userId) {
       // actions until then are queued for it, as while any rejoin is pending.
       if (!resume && joinPending) {
         freshJoinPending = false;
+        chrome.storage.local.set({ pendingJoin: null });
         joinPassword = null; // wrong or refused: the user types it again
         // The room we were in is rejoined below without it.
         const generation = connectGeneration;
