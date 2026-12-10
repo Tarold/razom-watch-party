@@ -59,6 +59,8 @@ Every member needs access to the same video (for example, their own subscription
 | What | Size | Note |
 | :-- | :-- | :-- |
 | Icon | 128×128 PNG | `extension/icons/icon128.png` |
-| Screenshots | 1280×800 or 640×400, 1 to 5 | Not made yet: popup with a room, the "⚡ Sync this video" menu, the "▶ code" tab group, the countdown over a video, a ping on the video |
-| Small promo tile | 440×280 PNG/JPEG | Required. Not made yet; the logo in `assets/logo/` can be used |
+| Screenshots | 1280×800, 5 | `store/screenshots/en/1-hero.png` … `5-room.png`: popup in a room, countdown, pings, waiting for a dropped friend, start screen with a password |
+| Small promo tile | 440×280 PNG | `store/screenshots/promo-tile-440x280.png` |
 | Marquee promo tile | 1400×560 | Optional |
+
+The screenshots are rendered from the extension's real popup and overlays: `cd e2e && npm ci`, then `node store/design/render.mjs` (needs ffmpeg). Headlines and layouts are in `store/design/stage.html`.

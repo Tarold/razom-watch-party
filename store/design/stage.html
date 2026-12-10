@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<!--
+  One 1280×800 Chrome Web Store screenshot: headline, a browser window with Demo Cinema
+  (cinema.html) and the extension's real popup (extension/popup.html) in frames.
+  Query: shot=<name in SHOTS>, lang=en|uk. render.mjs fills the frames and takes the picture.
+-->
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 1280px;
+        height: 800px;
+        overflow: hidden;
+      }
+      body {
+        position: relative;
+        color: #f4f1ec;
+        font-family: Inter, 'Segoe UI', Roboto, Arial, sans-serif;
+        background:
+          radial-gradient(900px 520px at -8% -10%, rgba(230, 57, 70, 0.16), transparent 62%),
+          radial-gradient(760px 520px at 108% 112%, rgba(230, 57, 70, 0.22), transparent 62%),
+          #111114;
+      }
+      .brand {
+        position: absolute;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 18px;
+      }
+      .brand svg {
+        width: 34px;
+        height: 34px;
+      }
+      h1 {
+        position: absolute;
+        margin: 0;
+        font-size: 46px;
+        line-height: 1.06;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+      }
+      h1 em {
+        font-style: normal;
+        color: #e63946;
+      }
+      .sub {
+        position: absolute;
+        margin: 0;
+        color: #b4b4bd;
+        font-size: 20px;
+        line-height: 1.4;
+      }
+      .browser {
+        position: absolute;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        border: 1px solid #2c2c33;
+        border-radius: 10px;
+        background: #0d0d10;
+        box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55);
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 34px;
+        padding: 0 14px;
+        background: #1b1b20;
+        border-bottom: 1px solid #26262c;
+      }
+      .bar i {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: #3a3a42;
+      }
+      .bar span {
+        flex: 1;
+        margin-left: 22px;
+        padding: 4px 12px;
+        border-radius: 11px;
+        background: #26262c;
+        color: #8a8a93;
+        font-size: 12px;
+      }
+      .browser iframe {
+        flex: 1;
+        width: 100%;
+        border: 0;
+      }
+      .popup {
+        position: absolute;
+        transform-origin: 0 0;
+        overflow: hidden;
+        border: 1px solid #34343c;
+        border-radius: 9px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+      }
+      .popup iframe {
+        display: block;
+        width: 280px;
+        border: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <svg width="0" height="0" style="position: absolute">
+      <symbol id="R" viewBox="0 0 512 512">
+        <rect width="512" height="512" rx="112" fill="#1d1d22" />
+        <g fill="#e63946" stroke="#e63946" stroke-linecap="round" stroke-linejoin="round" transform="translate(4 -8)">
+          <rect x="148" y="104" width="64" height="320" rx="32" stroke="none" />
+          <path d="M180 136 H268 A80 80 0 0 1 268 296 H180" fill="none" stroke-width="64" />
+          <path d="M256 300 L356 408" fill="none" stroke-width="64" />
+        </g>
+      </symbol>
+    </svg>
+    <script>
+      const COPY = {
+        hero: {
+          en: ['Watch together,', 'in perfect sync', 'Play, pause, seek, speed and the next episode stay in sync for everyone — on almost any website.'],
+          uk: ['Дивіться разом,', 'секунда в секунду', 'Play, пауза, перемотка, швидкість і наступна серія однакові в усіх — майже на будь-якому сайті.'],
+        },
+        countdown: {
+          en: ['Press play — ', 'everyone starts together', 'A short countdown so the whole room starts at the same moment.'],
+          uk: ['Тисніть play — ', 'усі стартують разом', 'Короткий відлік, щоб уся кімната почала в одну мить.'],
+        },
+        ping: {
+          en: ['Point at it — ', 'everyone sees it', 'Right-click the video: friends see your cursor at the same spot of the picture, with your name.'],
+          uk: ['Покажіть — ', 'і всі побачать', 'Клацніть правою кнопкою по відео: друзі побачать ваш курсор у тому самому місці кадру, з іменем.'],
+        },
+        waiting: {
+          en: ['Nobody gets ', 'left behind', 'If a friend drops out or is buffering, the room waits and resumes when they are back.'],
+          uk: ['Ніхто не ', 'відстане', 'Якщо в когось обірвався зв’язок чи вантажиться відео, кімната чекає й продовжує, коли всі знову разом.'],
+        },
+        room: {
+          en: ['One room,', 'a 3-digit code', 'Create a room, send the code to your friends, and they join in one click. No accounts; add a password if you like.'],
+          uk: ['Одна кімната,', 'тризначний код', 'Створіть кімнату, надішліть код друзям — і вони приєднаються в один клік. Без реєстрації, за бажанням з паролем.'],
+        },
+      };
+
+      // Layouts. `head`: 'stacked' = two-line headline on the left, 'wide' = one line across.
+      // Boxes are [left, top, width, height]; a popup is [left, top, scale] and its frame's
+      // height is set by render.mjs from the popup's content.
+      const SHOTS = {
+        hero: {
+          head: 'stacked',
+          browser: { box: [440, 300, 720, 486], cinema: 'layout=page' },
+          popups: [{ id: 'room', at: [955, 232, 1] }],
+        },
+        countdown: {
+          head: 'wide',
+          browser: { box: [170, 220, 940, 565], cinema: 'layout=full&controls=1&t=41' },
+        },
+        ping: {
+          head: 'wide',
+          browser: { box: [170, 220, 940, 565], cinema: 'layout=full&controls=1&t=88' },
+        },
+        waiting: {
+          head: 'wide',
+          browser: { box: [170, 220, 940, 565], cinema: 'layout=page&controls=1&t=57' },
+        },
+        room: {
+          head: 'stacked',
+          popups: [
+            { id: 'menu', at: [64, 392, 1.43] },
+            { id: 'room', at: [616, 44, 1.66] },
+          ],
+        },
+      };
+
+      const q = new URLSearchParams(location.search);
+      const lang = q.get('lang') === 'uk' ? 'uk' : 'en';
+      const name = q.get('shot');
+      const shot = SHOTS[name];
+      const [first, accent, sub] = COPY[name][lang];
+      const add = (html) => document.body.insertAdjacentHTML('beforeend', html);
+      const esc = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+      const brandName = lang === 'uk' ? 'Разом' : 'Razom';
+
+      if (shot.head === 'stacked') {
+        add(`<div class="brand" style="left:64px;top:52px"><svg><use href="#R"/></svg>${brandName}</div>`);
+        add(`<h1 style="left:64px;top:120px;width:560px">${esc(first)}<br><em>${esc(accent)}</em></h1>`);
+        add(`<p class="sub" style="left:64px;top:230px;width:${shot.browser ? 430 : 470}px">${esc(sub)}</p>`);
+      } else {
+        add(`<div class="brand" style="left:64px;top:44px"><svg><use href="#R"/></svg>${brandName}</div>`);
+        add(`<h1 style="left:64px;top:94px;white-space:nowrap">${esc(first)}<em>${esc(accent)}</em></h1>`);
+        add(`<p class="sub" style="left:64px;top:154px;width:1150px">${esc(sub)}</p>`);
+      }
+
+      if (shot.browser) {
+        const [l, t, w, h] = shot.browser.box;
+        add(`<div class="browser" style="left:${l}px;top:${t}px;width:${w}px;height:${h}px">
+          <div class="bar"><i></i><i></i><i></i><span>demo-cinema.example/watch</span></div>
+          <iframe name="cinema" src="cinema.html?lang=${lang}&${shot.browser.cinema}"></iframe>
+        </div>`);
+      }
+      for (const p of shot.popups || []) {
+        const [l, t, s] = p.at;
+        add(`<div class="popup" style="left:${l}px;top:${t}px;transform:scale(${s})">
+          <iframe name="popup-${p.id}" src="../../extension/popup.html#${encodeURIComponent(JSON.stringify({ popup: p.id, lang }))}"></iframe>
+        </div>`);
+      }
+    </script>
+  </body>
+</html>
