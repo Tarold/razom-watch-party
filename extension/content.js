@@ -148,6 +148,8 @@ chrome.storage.local.get(
     'connectionFailed',
     'waiting',
     'buffering',
+    'prefs',
+    'pointsSupported',
   ],
   (res) => {
     const fresh = (key) => !changedBeforeLoad.has(key);
@@ -165,6 +167,8 @@ chrome.storage.local.get(
     if (fresh('connectionFailed')) setConnectionFailed(res.connectionFailed);
     if (fresh('waiting')) waitingUsers = res.waiting || null;
     if (fresh('buffering')) bufferingUsers = res.buffering || null;
+    if (fresh('prefs')) pingButton = RazomShared.pingButtonPref(res.prefs);
+    if (fresh('pointsSupported')) pointsSupported = Boolean(res.pointsSupported);
     cacheLoaded = true;
     if (fresh('roomId')) setInRoom(res.roomId, 500);
     updateConnectionOverlay();
@@ -480,6 +484,76 @@ document.addEventListener(
   },
   true,
 );
+
+// --- Pings: right or middle click on the synced video shows our cursor there to everyone ---
+let pingButton = RazomShared.DEFAULT_PING_BUTTON; // 'right' | 'middle' | 'off' (popup settings)
+let pointsSupported = false; // the server passes pings on (older ones do not)
+let lastPingAt = 0;
+let swallowMiddleUp = false;
+
+/** Where on our synced video's picture a click at (clientX, clientY) is, if we can ping now. */
+function pingPoint(event) {
+  const video = activeVideo;
+  if (!inRoom || !video || !video.isConnected || suspended || !onAttachedVideo()) return null;
+  if (!connStatus.connected || !pointsSupported) return null;
+  return RazomShared.pointOnPicture(overlays.pictureRect(video), event.clientX, event.clientY);
+}
+
+/** Shows our ping at once and sends it to the room (not more often than PING_MIN_INTERVAL_MS). */
+function sendPing(point) {
+  const now = Date.now();
+  if (now - lastPingAt < RazomShared.PING_MIN_INTERVAL_MS) return;
+  lastPingAt = now;
+  overlays.showPing(activeVideo, point.x, point.y, {
+    colour: RazomShared.pingColour(myUserId),
+  });
+  safeSendMessage({ action: 'point', x: point.x, y: point.y });
+}
+
+/** A ping click is ours alone: the page's own menu and handlers never see it. */
+function swallow(event) {
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+// Right click: instead of the context menu (Shift + right click still opens it). Registered on
+// window in the capture phase, so it runs before the player's own menu (YouTube...).
+window.addEventListener(
+  'contextmenu',
+  (event) => {
+    if (pingButton !== 'right' || event.shiftKey) return;
+    const point = pingPoint(event);
+    if (!point) return;
+    swallow(event);
+    sendPing(point);
+  },
+  true,
+);
+
+// Middle click (the wheel): instead of autoscroll or opening a link.
+window.addEventListener(
+  'mousedown',
+  (event) => {
+    if (event.button !== 1 || pingButton !== 'middle') return;
+    const point = pingPoint(event);
+    if (!point) return;
+    swallow(event);
+    swallowMiddleUp = true;
+    sendPing(point);
+  },
+  true,
+);
+for (const type of ['mouseup', 'auxclick']) {
+  window.addEventListener(
+    type,
+    (event) => {
+      if (event.button !== 1 || !swallowMiddleUp) return;
+      swallow(event);
+      if (type === 'auxclick') swallowMiddleUp = false;
+    },
+    true,
+  );
+}
 
 // --- Which video is this ---
 let attachedKey = null; // identity of the video we synced; an ad in the same player differs
@@ -1147,6 +1221,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     showToast(msg.text);
   }
 
+  // Another member pinged a spot of the video (fractions of the picture).
+  if (msg.action === 'show-point' && activeVideo && !suspended && onAttachedVideo()) {
+    overlays.showPing(activeVideo, msg.x, msg.y, {
+      name: msg.name || null,
+      colour: RazomShared.pingColour(msg.userId),
+    });
+  }
+
   // Our last play/pause/seek got no ack: a warning with "Sync", over the synced video (sent to
   // its frame), following it into fullscreen.
   if (msg.action === 'ack-warning' && activeVideo) {
@@ -1233,6 +1315,8 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       bufferingUsers = changes.buffering.newValue || null;
       connChanged = true;
     }
+    if (changes.prefs) pingButton = RazomShared.pingButtonPref(changes.prefs.newValue);
+    if (changes.pointsSupported) pointsSupported = Boolean(changes.pointsSupported.newValue);
     if (connChanged) updateConnectionOverlay();
   }
 });

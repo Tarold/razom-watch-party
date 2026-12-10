@@ -215,6 +215,21 @@
   "prefDisplayNameHint": {
     "message": "Shown to the others when you drop or come back"
   },
+  "prefPing": {
+    "message": "Ping on the video"
+  },
+  "prefPingRight": {
+    "message": "Right click"
+  },
+  "prefPingMiddle": {
+    "message": "Wheel click"
+  },
+  "prefPingOff": {
+    "message": "Off"
+  },
+  "prefPingHint": {
+    "message": "Click the synced video to show everyone your cursor there for a moment. With right click, Shift + right click still opens the menu."
+  },
   "rejoinRoom": {
     "message": "Rejoin room “$1”?"
   },

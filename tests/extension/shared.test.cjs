@@ -189,3 +189,51 @@ test('t uses the language picked in the popup, then falls back to the browser', 
   assert.equal(shared.t('hello'), 'hello');
   assert.equal(shared.uiLanguage(), 'en');
 });
+
+test('videoPictureRect finds the picture inside a letterboxed player', () => {
+  // 16:9 video in a 4:3 box: bars top and bottom.
+  const box = { left: 10, top: 20, width: 800, height: 600 };
+  assert.deepEqual(shared.videoPictureRect(box, 1920, 1080), {
+    left: 10, top: 20 + 75, width: 800, height: 450,
+  });
+  // Fullscreen on a wider screen: bars left and right.
+  assert.deepEqual(shared.videoPictureRect({ left: 0, top: 0, width: 2560, height: 1080 }, 1920, 1080), {
+    left: 320, top: 0, width: 1920, height: 1080,
+  });
+  // cover crops, fill stretches, object-position moves the picture.
+  assert.deepEqual(shared.videoPictureRect(box, 1920, 1080, 'cover'), {
+    left: 10 - (1066.6666666666667 - 800) / 2, top: 20, width: 1066.6666666666667, height: 600,
+  });
+  assert.deepEqual(shared.videoPictureRect(box, 1920, 1080, 'fill'), box);
+  assert.deepEqual(shared.videoPictureRect(box, 1920, 1080, 'contain', '0% 0%'), {
+    left: 10, top: 20, width: 800, height: 450,
+  });
+  assert.deepEqual(shared.videoPictureRect(box, 1920, 1080, 'contain', 'left bottom'), {
+    left: 10, top: 20 + 150, width: 800, height: 450,
+  });
+  // No metadata yet: the whole box.
+  assert.deepEqual(shared.videoPictureRect(box, 0, 0), box);
+});
+
+test('a point on the picture lands on the same spot in a player of another size', () => {
+  const small = shared.videoPictureRect({ left: 100, top: 50, width: 640, height: 480 }, 1280, 720);
+  const full = shared.videoPictureRect({ left: 0, top: 0, width: 1920, height: 1200 }, 1280, 720);
+  // A quarter in from the left, three quarters down the picture (not the box).
+  const sent = shared.pointOnPicture(small, 100 + 160, small.top + 0.75 * small.height);
+  assert.deepEqual(sent, { x: 0.25, y: 0.75 });
+  assert.deepEqual(shared.pictureToClient(full, sent.x, sent.y), {
+    left: 480, top: full.top + 0.75 * 1080,
+  });
+  // On the black bars, or off the player: not a ping.
+  assert.equal(shared.pointOnPicture(small, 300, small.top - 5), null);
+  assert.equal(shared.pointOnPicture(small, 10, 10), null);
+});
+
+test('pingButtonPref defaults to the right button; pingColour is steady per user', () => {
+  assert.equal(shared.pingButtonPref(undefined), 'right');
+  assert.equal(shared.pingButtonPref({ pingButton: 'middle' }), 'middle');
+  assert.equal(shared.pingButtonPref({ pingButton: 'off' }), 'off');
+  assert.equal(shared.pingButtonPref({ pingButton: 'left' }), 'right');
+  assert.equal(shared.pingColour('user_1'), shared.pingColour('user_1'));
+  assert.match(shared.pingColour('user_2'), /^#[0-9a-f]{6}$/);
+});

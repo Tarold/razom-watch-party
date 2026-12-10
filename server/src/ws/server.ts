@@ -172,6 +172,16 @@ export function createSyncServer({
           session,
         );
         break;
+      case 'point':
+        if (!inSessionRoom(session, message.roomId, { quiet: true })) break;
+        service.point(
+          message.roomId,
+          message.userId,
+          message.payload.x,
+          message.payload.y,
+          session,
+        );
+        break;
       case 'update-settings':
         if (!inSessionRoom(session, message.roomId)) break;
         await service.updateSettings(

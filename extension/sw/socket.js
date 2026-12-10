@@ -487,6 +487,8 @@ function handleServerMessage(data, resume, userId) {
         isOwner: data.isOwner,
         settings: data.settings,
         lastSeenAt: Date.now(),
+        // This server passes pings on the video to the others (older ones refuse `point`).
+        pointsSupported: data.points === true,
       };
       // A fresh join resets the video until the content script confirms it; a reconnect
       // keeps the synced tab, which is still attached.
@@ -719,6 +721,18 @@ function handleServerMessage(data, resume, userId) {
       if (data.userId !== userId) {
         setMemberBuffering(data.userId, Boolean(data.buffering), data.displayName);
       }
+      break;
+
+    case 'member-point':
+      // Someone pinged a spot of the video: their cursor over our synced video for a moment.
+      if (data.userId === userId || !syncFrame || suspended) break;
+      sendToFrame(syncFrame.tabId, syncFrame.frameId, {
+        action: 'show-point',
+        userId: data.userId,
+        name: data.displayName || null,
+        x: data.x,
+        y: data.y,
+      });
       break;
 
     case 'waiting':

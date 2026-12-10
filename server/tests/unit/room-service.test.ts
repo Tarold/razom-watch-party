@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BUFFERING_MAX_WAIT_MS,
+  POINT_MIN_INTERVAL_MS,
   ERRORS,
   RoomService,
 } from '../../src/domain/room-service.js';
@@ -66,6 +67,7 @@ describe('RoomService', () => {
           videoUrl: 'https://v.example',
           video: { pageUrl: 'https://v.example' },
           acksUpdates: true,
+          points: true,
         },
         {
           action: 'room-meta-update',
@@ -2193,6 +2195,32 @@ describe('RoomService buffering members', () => {
       olya(true),
       olya(false),
     ]);
+  });
+
+  it('passes a point on to the others with the name, at most one per interval', async () => {
+    const { room, conn } = await playingRoom();
+    service.point(room.id, 'bob', 0.25, 0.75, conn('bob'));
+    const point = {
+      action: 'member-point',
+      userId: 'bob',
+      displayName: 'Olya',
+      x: 0.25,
+      y: 0.75,
+    };
+    for (const id of ['alice', 'carol'])
+      expect(conn(id).ofType('member-point')).toEqual([point]);
+    expect(conn('bob').ofType('member-point')).toEqual([]);
+
+    clock += POINT_MIN_INTERVAL_MS - 1;
+    service.point(room.id, 'bob', 0.5, 0.5, conn('bob'));
+    expect(conn('alice').ofType('member-point')).toHaveLength(1);
+    clock += 1;
+    service.point(room.id, 'bob', 0.5, 0.5, conn('bob'));
+    expect(conn('alice').ofType('member-point')).toHaveLength(2);
+    // Not a member's own socket, or another room: nothing.
+    service.point(room.id, 'bob', 0.1, 0.1, new FakeConnection());
+    service.point('999', 'bob', 0.1, 0.1, conn('bob'));
+    expect(conn('alice').ofType('member-point')).toHaveLength(2);
   });
 
   it('ignores a report from a socket that is not the member', async () => {

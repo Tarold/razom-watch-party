@@ -86,6 +86,14 @@ async function onRuntimeMessage(req, sender) {
     }
   }
 
+  // A ping on our synced video (fractions of its picture): passed to the room as it is, or
+  // dropped (pings are of the moment; nothing is queued while the socket is down).
+  if (req.action === 'point') {
+    const fromSynced = syncFrame && sender.tab && sender.tab.id === syncFrame.tabId;
+    if (!fromSynced || suspended || joinPending || !socketOpen()) return;
+    sendRoom('point', { x: req.x, y: req.y });
+  }
+
   // Our player played / paused / seeked.
   if (req.action === 'update-status') {
     if (suspended) return;
